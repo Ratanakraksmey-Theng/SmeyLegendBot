@@ -3,7 +3,7 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import Application, CallbackQueryHandler, ContextTypes
+from telegram.ext import Application, CallbackQueryHandler, ContextTypes, CommandHandler
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 
@@ -21,6 +21,9 @@ telegram_app = Application.builder().token(BOT_TOKEN).build()
 
 # Track skipped items for today: format "toadayIndex_Subject" to identify skipped events
 skipped_items = set()
+
+async def start_command(update: Update, context: ContextTypes):
+    await send_morning()
 
 
 async def send_morning():
@@ -187,6 +190,8 @@ async def handle_button_click(update: Update, context: ContextTypes):
             reply_markup=reply_markup
         )
 
+
+telegram_app.add_handler(CommandHandler("start", start_command))
 telegram_app.add_handler(CallbackQueryHandler(handle_button_click))
 
 @asynccontextmanager
