@@ -6,6 +6,9 @@ from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, ContextTypes, CommandHandler
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
+from _zoneinfo import ZoneInfo
+
+CAMBODIA_TZ = ZoneInfo("Asia/Phnom_Penh")
 
 import Schedule_db
 
@@ -16,7 +19,7 @@ CHAT_ID = os.getenv("CHAT_ID")
 
 # Initialize bot and scheduler
 bot = Bot(token=BOT_TOKEN)
-scheduler = AsyncIOScheduler()
+scheduler = AsyncIOScheduler(timezone=CAMBODIA_TZ)
 telegram_app = Application.builder().token(BOT_TOKEN).build()
 
 # Track skipped items for today: format "toadayIndex_Subject" to identify skipped events
@@ -30,7 +33,7 @@ async def send_morning():
     global skipped_items
     skipped_items.clear()
 
-    today_index = datetime.datetime.now().weekday()
+    today_index = datetime.datetime.now(CAMBODIA_TZ).weekday()
     today_event = Schedule_db.Work_schedule.get(today_index, [])
 
     if not today_event:
@@ -64,7 +67,7 @@ async def send_morning():
 
 
 async def check_up():
-    now = datetime.datetime.now()
+    now = datetime.datetime.now(CAMBODIA_TZ)
     current_time = now.strftime("%H:%M")
     current_time_short = now.strftime("%I:%M").lstrip("0")
 
@@ -116,7 +119,8 @@ async def check_up():
                                 f"**{item['Subject']}** ends in 10 minutes ({event_end_time}).\n"
                                 f"Get ready to head home! 🏠"
                             )
-                            await bot.send_message(chat_id=CHAT_ID, text=pre_message, parse_mode="Markdown")   
+
+                        await bot.send_message(chat_id=CHAT_ID, text=pre_message, parse_mode="Markdown")   
             except ValueError:
                 pass  # Handle invalid time format gracefully
 
@@ -130,7 +134,7 @@ async def check_up():
 
 async def handle_button_click(update: Update, context: ContextTypes):
     query = update.callback_query
-    today_index = datetime.datetime.now().weekday()
+    today_index = datetime.datetime.now(CAMBODIA_TZ).weekday()
     today_event = Schedule_db.Work_schedule.get(today_index, [])
 
     if query.data == "permission_granted":
