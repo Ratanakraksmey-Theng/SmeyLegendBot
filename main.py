@@ -111,7 +111,7 @@ async def check_up():
                             pre_message = (
                                 f"🎒 **PREPARE TO MOVE!**\n\n"
                                 f"**{item['Subject']}** ends in 10 minutes ({event_end_time}).\n"
-                                f"Get ready to head to **{next_item['Subject']}**! 🚗💨"
+                                f"Get ready to head to **{next_item['Subject']}**! 🛵💨"
                             )
                         else:
                             pre_message = ( 
