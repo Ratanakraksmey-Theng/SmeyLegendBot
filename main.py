@@ -205,7 +205,7 @@ async def lifespan(app: FastAPI):
     print("PID:", os.getpid())
     print("Replica:", os.getenv("RAILWAY_REPLICA_ID"))
 
-    scheduler.add_jo(send_morning,
+    scheduler.add_job(send_morning,
     "cron",
     hour=5,
     minute=30,
