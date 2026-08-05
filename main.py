@@ -200,8 +200,24 @@ telegram_app.add_handler(CallbackQueryHandler(handle_button_click))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    scheduler.add_job(send_morning, "cron", hour=5, minute=30)
-    scheduler.add_job(check_up, 'cron', second=0)
+    import os
+    print("===== Scheduler Starting =====")
+    print("PID:", os.getpid())
+    print("Replica:", os.getenv("RAILWAY_REPLICA_ID"))
+
+    scheduler.add_jo(send_morning,
+    "cron",
+    hour=5,
+    minute=30,
+    id="morning",
+    replace_existing=True,
+    )
+    scheduler.add_job(check_up,
+    "cron",
+    second=0,
+    id="checkup",
+    replace_existing=True,)
+    print("Jobs:", scheduler.get_jobs())
     scheduler.start()
 
     await telegram_app.initialize()
