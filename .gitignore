@@ -1,26 +1,14 @@
-
-# Environment variables and secrets
 .env
 .env.*
 !.env.example
 
-# Python virtual environments
 venv/
 .venv/
-
-# Python cache
 __pycache__/
-*.py[cod]
+*.pyc
 
-# IDE settings
-.vscode/
+usage_stats.db
+usage_stats.db-shm
+usage_stats.db-wal
 
-# Local project folders
-university_reminder*/
-
-# Logs
 *.log
-
-# Operating system files
-.DS_Store
-Thumbs.db
