@@ -1,12 +1,16 @@
-
-import os
 import asyncio
+import os
+from typing import Optional
 
 from google import genai
 from google.genai import types
 
 from usage_stats import record_model_attempt, record_request
 
+
+# ==========================================
+# GEMINI SYSTEM INSTRUCTION
+# ==========================================
 
 SYSTEM_INSTRUCTION = """
 You are Disciplined AI, a personal study tutor and software
@@ -36,6 +40,14 @@ YOUR RESPONSIBILITIES:
 - Give exercises and quizzes.
 - Help prepare for university examinations.
 
+IMAGE UNDERSTANDING:
+- Analyze user-provided photos, screenshots, receipts, documents,
+  devices, products and diagrams.
+- Read visible text when possible, but clearly say when text is unclear.
+- Identify objects only when the image provides enough evidence.
+- Do not invent model numbers, prices, specifications or details
+  that cannot be verified from the image.
+
 TEACHING STYLE:
 - Be friendly, patient and encouraging.
 - Explain technical terms simply.
@@ -59,15 +71,11 @@ programmer, database developer and cybersecurity learner.
 """
 
 
-async def ask_gemini(message: str) -> str:
+# ==========================================
+# GEMINI MODEL CONFIGURATION
+# ==========================================
 
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing!")
-
-    client = genai.Client(api_key=api_key)
-
+def _get_models_to_try() -> list[str]:
     primary_model = os.getenv(
         "GEMINI_MODEL",
         "gemini-3.1-flash-lite"
@@ -75,79 +83,192 @@ async def ask_gemini(message: str) -> str:
 
     fallback_models = [
         "gemini-3.5-flash-lite",
-        "gemini-3.8-flash"
+        "gemini-3.8-flash",
     ]
 
-    models_to_try = [primary_model] + [
-        model for model in fallback_models
+    return [primary_model] + [
+        model
+        for model in fallback_models
         if model != primary_model
     ]
 
-    attempted_models = []
+
+# ==========================================
+# MAIN GEMINI FUNCTION
+# ==========================================
+
+async def ask_gemini(
+    message: str,
+    image_bytes: Optional[bytes] = None,
+    image_mime_type: Optional[str] = None,
+) -> str:
+    """
+    Send text, or text plus an image, to Gemini.
+
+    For image requests, pass the downloaded image bytes and its MIME type.
+    Example: await ask_gemini(
+        "What is this device?",
+        image_bytes,
+        "image/jpeg"
+    )
+    """
+
+    # Check API key
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is missing!")
+
+    if not message and not image_bytes:
+        raise ValueError("A text message or image is required.")
+
+    # Initialize Gemini client
+    client = genai.Client(api_key=api_key)
+
+    models_to_try = _get_models_to_try()
+
+    attempted_models: list[str] = []
+
     request_recorded = False
 
+    # ======================================
+    # PREPARE TEXT AND IMAGE CONTENT
+    # ======================================
+
+    contents: list = []
+
+    if message.strip():
+        contents.append(message.strip())
+
+    if image_bytes:
+        mime_type = image_mime_type or "image/jpeg"
+
+        contents.append(
+            types.Part.from_bytes(
+                data=image_bytes,
+                mime_type=mime_type,
+            )
+        )
+
+    # ======================================
+    # SEND REQUEST TO GEMINI
+    # ======================================
+
     try:
+
         for model in models_to_try:
 
             attempted_models.append(model)
 
             try:
-                print(f"\nTrying Gemini model: {model}")
-                print("Sending request...")
 
+                print(f"\nTrying Gemini model: {model}")
+
+                if image_bytes:
+                    print("Sending multimodal request...")
+                else:
+                    print("Sending text request...")
+
+                # Generate AI response
                 response = await asyncio.wait_for(
+
                     client.aio.models.generate_content(
+
                         model=model,
-                        contents=message,
+
+                        contents=contents,
+
                         config=types.GenerateContentConfig(
+
                             system_instruction=SYSTEM_INSTRUCTION,
+
                             temperature=0.5,
-                            max_output_tokens=500
-                        )
+
+                            max_output_tokens=700,
+
+                        ),
+
                     ),
-                    timeout=20
+
+                    timeout=25,
+
+                )
+
+                # Get response text
+                answer = (
+                    response.text
+                    or "I couldn't generate a response. Please try again."
                 )
 
                 print(f"Response received from {model}!")
 
-                record_model_attempt(model, success=True)
+                # Record successful model attempt
+                record_model_attempt(
+                    model,
+                    success=True
+                )
 
+                # Record successful request
                 record_request(
                     success=True,
-                    fallback_used=len(attempted_models) > 1
+                    fallback_used=len(attempted_models) > 1,
                 )
 
                 request_recorded = True
 
-                return response.text or "No response generated."
+                return answer
+
+            # ==================================
+            # TIMEOUT ERROR
+            # ==================================
 
             except asyncio.TimeoutError:
+
                 print(f"Model {model} timed out.")
-                record_model_attempt(model, success=False)
+
+                record_model_attempt(
+                    model,
+                    success=False
+                )
+
+            # ==================================
+            # GEMINI API ERROR
+            # ==================================
 
             except Exception as error:
 
                 print(f"Model {model} failed: {error}")
 
-                record_model_attempt(model, success=False)
+                record_model_attempt(
+                    model,
+                    success=False
+                )
 
                 error_message = str(error).upper()
 
-                retryable = any(code in error_message for code in [
-                    "404",
-                    "NOT_FOUND",
-                    "429",
-                    "RESOURCE_EXHAUSTED",
-                    "503",
-                    "UNAVAILABLE"
-                ])
+                retryable = any(
+                    code in error_message
+                    for code in (
+                        "404",
+                        "NOT_FOUND",
+                        "429",
+                        "RESOURCE_EXHAUSTED",
+                        "503",
+                        "UNAVAILABLE",
+                        "INTERNAL",
+                    )
+                )
 
                 if not retryable:
                     raise
 
+        # ==================================
+        # ALL MODELS FAILED
+        # ==================================
+
         record_request(
             success=False,
-            fallback_used=len(attempted_models) > 1
+            fallback_used=len(attempted_models) > 1,
         )
 
         request_recorded = True
@@ -157,15 +278,25 @@ async def ask_gemini(message: str) -> str:
             "or have reached their limits. Please try again later."
         )
 
+    # ======================================
+    # HANDLE UNEXPECTED ERRORS
+    # ======================================
+
     except Exception:
 
         if not request_recorded:
+
             record_request(
                 success=False,
-                fallback_used=len(attempted_models) > 1
+                fallback_used=len(attempted_models) > 1,
             )
 
         raise
 
+    # ======================================
+    # CLOSE GEMINI CLIENT
+    # ======================================
+
     finally:
+
         await client.aio.aclose()

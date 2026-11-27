@@ -1,4 +1,3 @@
-
 import asyncio
 import datetime
 import os
@@ -48,6 +47,9 @@ scheduler = AsyncIOScheduler(timezone=CAMBODIA_TZ)
 telegram_app = Application.builder().token(BOT_TOKEN).build()
 
 skipped_items = set()
+
+# Telegram Bot API getFile download limit is currently 20 MB.
+MAX_IMAGE_SIZE = 15 * 1024 * 1024
 
 
 # ==========================================
@@ -127,6 +129,55 @@ async def reset_usage_command(
 
 
 # ==========================================
+# IMAGE DOWNLOAD HELPER
+# ==========================================
+
+async def get_image_from_message(message, context):
+    """
+    Return (image_bytes, mime_type) for Telegram photo messages
+    or image documents. Return (None, None) if there is no image.
+    """
+    telegram_file = None
+    mime_type = None
+    file_size = None
+
+    if message.photo:
+        # Telegram photo sizes are ordered from smallest to largest.
+        photo = message.photo[-1]
+        telegram_file = await context.bot.get_file(photo.file_id)
+        mime_type = "image/jpeg"
+        file_size = photo.file_size
+
+    elif message.document and message.document.mime_type:
+        document_mime = message.document.mime_type.lower()
+
+        if document_mime.startswith("image/"):
+            telegram_file = await context.bot.get_file(
+                message.document.file_id
+            )
+            mime_type = document_mime
+            file_size = message.document.file_size
+
+    if telegram_file is None:
+        return None, None
+
+    if file_size and file_size > MAX_IMAGE_SIZE:
+        raise ValueError(
+            "This image is too large. Please send an image smaller than 15 MB."
+        )
+
+    image_data = await telegram_file.download_as_bytearray()
+    image_bytes = bytes(image_data)
+
+    if len(image_bytes) > MAX_IMAGE_SIZE:
+        raise ValueError(
+            "This image is too large. Please send an image smaller than 15 MB."
+        )
+
+    return image_bytes, mime_type
+
+
+# ==========================================
 # GEMINI MESSAGE HANDLER
 # ==========================================
 
@@ -134,34 +185,70 @@ async def ai_message_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    if not update.message or not update.message.text:
+    message = update.effective_message
+
+    if message is None:
         return
 
-    user_message = update.message.text
-
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id,
-        action="typing",
-    )
+    image_bytes = None
+    image_mime_type = None
 
     try:
-        answer = await asyncio.wait_for(
-            ask_gemini(user_message),
-            timeout=70,
+        # Text messages use message.text.
+        # Photo/document captions use message.caption.
+        user_message = (message.text or message.caption or "").strip()
+
+        # Download a Telegram photo or image document, if present.
+        image_bytes, image_mime_type = await get_image_from_message(
+            message,
+            context,
         )
 
-        await update.message.reply_text(answer)
+        if image_bytes and not user_message:
+            user_message = (
+                "Please describe this image. Identify the important "
+                "objects and read any clearly visible text."
+            )
+
+        # Do not silently ignore unsupported empty messages.
+        if not user_message and not image_bytes:
+            await message.reply_text(
+                "Please send a text message or an image with a question."
+            )
+            return
+
+        await context.bot.send_chat_action(
+            chat_id=update.effective_chat.id,
+            action="typing",
+        )
+
+        answer = await asyncio.wait_for(
+            ask_gemini(
+                user_message,
+                image_bytes=image_bytes,
+                image_mime_type=image_mime_type,
+            ),
+            timeout=85,
+        )
+
+        # Telegram text messages have a 4096-character limit.
+        answer = answer or "I couldn't generate a response. Please try again."
+        for start in range(0, len(answer), 4000):
+            await message.reply_text(answer[start:start + 4000])
 
     except asyncio.TimeoutError:
-        await update.message.reply_text(
-            "AI is taking too long. Please try again."
+        await message.reply_text(
+            "AI is taking too long to respond. Please try again."
         )
 
-    except Exception as error:
-        print(f"Gemini API Error: {error}")
+    except ValueError as error:
+        await message.reply_text(str(error))
 
-        await update.message.reply_text(
-            "Sorry! My AI service is temporarily unavailable."
+    except Exception as error:
+        print(f"Telegram/Gemini handler error: {error}")
+        await message.reply_text(
+            "Sorry! I couldn't process your message or image. "
+            "Please try again later."
         )
 
 
@@ -224,7 +311,6 @@ async def check_up():
     today_event = Schedule_db.Work_schedule.get(today_index, [])
 
     for index, item in enumerate(today_event):
-
         if "-" not in item["Time"]:
             continue
 
@@ -240,9 +326,7 @@ async def check_up():
         )
 
         if starttime in (current_time, current_time_short):
-
             if item_key not in skipped_items:
-
                 alert_message = (
                     f"⏰ **REMINDER!**\n\n"
                     f"It's time for **{item['Subject']}**!\n"
@@ -258,7 +342,6 @@ async def check_up():
 
         # 10-minute warning before the event ends.
         if event_end_time:
-
             time_fmt = (
                 "%H:%M"
                 if ":" in event_end_time
@@ -278,9 +361,7 @@ async def check_up():
                 pre_time_short = pre_dt.strftime("%I:%M").lstrip("0")
 
                 if current_time in (pre_time, pre_time_short):
-
                     if item_key not in skipped_items:
-
                         if index + 1 < len(today_event):
                             next_item = today_event[index + 1]
 
@@ -291,7 +372,6 @@ async def check_up():
                                 f"Get ready to head to "
                                 f"**{next_item['Subject']}**! 🛵💨"
                             )
-
                         else:
                             pre_message = (
                                 f"🎒 **PREPARE TO MOVE!**\n\n"
@@ -310,9 +390,7 @@ async def check_up():
                 pass
 
         if event_end_time in (current_time, current_time_short):
-
             if item_key not in skipped_items:
-
                 end_message = (
                     f"🔔 **CLASS / EVENT ENDED!**\n\n"
                     f"**{item['Subject']}** is officially done "
@@ -335,26 +413,20 @@ async def handle_button_click(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
+
+    if query is None:
+        return
+
     await query.answer()
 
     today_index = datetime.datetime.now(CAMBODIA_TZ).weekday()
-
-    today_event = Schedule_db.Work_schedule.get(
-        today_index,
-        [],
-    )
+    today_event = Schedule_db.Work_schedule.get(today_index, [])
 
     if query.data == "permission_granted":
-
         for item in today_event:
             skipped_items.add(
                 f"{today_index}_{item['Subject']}"
             )
-
-        await query.answer(
-            text="Have a nice day, restful day! 🌟",
-            show_alert=True,
-        )
 
         await query.edit_message_text(
             text=(
@@ -363,16 +435,11 @@ async def handle_button_click(
             ),
             parse_mode="Markdown",
         )
-
         return
 
-    if query.data.startswith("off_"):
-
+    if query.data and query.data.startswith("off_"):
         try:
-            skipped_index = int(
-                query.data.split("_", 1)[1]
-            )
-
+            skipped_index = int(query.data.split("_", 1)[1])
         except (ValueError, IndexError):
             await query.answer(
                 "Invalid schedule item.",
@@ -388,37 +455,23 @@ async def handle_button_click(
             return
 
         selected_item = today_event[skipped_index]
-
-        item_key = (
-            f"{today_index}_{selected_item['Subject']}"
-        )
-
+        item_key = f"{today_index}_{selected_item['Subject']}"
         skipped_items.add(item_key)
-
-        await query.answer(
-            text=f"Registered Day Off for: {selected_item['Subject']}! 🌟",
-            show_alert=True,
-        )
 
         update_text = (
             "☀️ **Good Morning! Here is your schedule for today:**\n\n"
         )
-
         update_keyboard = []
 
         for index, item in enumerate(today_event):
+            current_item_key = f"{today_index}_{item['Subject']}"
 
-            item_key = f"{today_index}_{item['Subject']}"
-
-            if item_key in skipped_items:
-
+            if current_item_key in skipped_items:
                 update_text += (
-                    f"• ~**{item['Time']}**: {item['Subject']} "
-                    f"({item['Room']})~ ✅ *(Off)*\n"
+                    f"• ~~**{item['Time']}**: {item['Subject']} "
+                    f"({item['Room']})~~ ✅ *(Off)*\n"
                 )
-
             else:
-
                 update_text += (
                     f"• **{item['Time']}**: {item['Subject']} "
                     f"({item['Room']})\n"
@@ -465,9 +518,14 @@ telegram_app.add_handler(
     CallbackQueryHandler(handle_button_click)
 )
 
+# Supports normal text, Telegram photos, and image documents.
+IMAGE_DOCUMENT_FILTER = filters.Document.IMAGE
+
 telegram_app.add_handler(
     MessageHandler(
-        filters.TEXT & ~filters.COMMAND,
+        (filters.TEXT & ~filters.COMMAND)
+        | filters.PHOTO
+        | IMAGE_DOCUMENT_FILTER,
         ai_message_handler,
     )
 )
@@ -479,7 +537,6 @@ telegram_app.add_handler(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     initialize_usage_db()
 
     print("===== Scheduler Starting =====")
@@ -504,30 +561,46 @@ async def lifespan(app: FastAPI):
     )
 
     print("Jobs:", scheduler.get_jobs())
-
     scheduler.start()
 
-    await telegram_app.initialize()
-
-    await telegram_app.bot.delete_webhook(
-        drop_pending_updates=True
-    )
-
-    await telegram_app.start()
-    await telegram_app.updater.start_polling()
-
     try:
+        await telegram_app.initialize()
+
+        # This bot uses polling. Remove any old webhook first.
+        # Do not drop queued messages when starting.
+        await telegram_app.bot.delete_webhook(
+            drop_pending_updates=False
+        )
+
+        await telegram_app.start()
+
+        if telegram_app.updater is None:
+            raise RuntimeError("Telegram updater is not available.")
+
+        await telegram_app.updater.start_polling(
+            drop_pending_updates=False
+        )
+
+        print("Telegram bot polling started.")
         yield
 
     finally:
-        await telegram_app.updater.stop()
-        await telegram_app.stop()
+        if telegram_app.updater and telegram_app.updater.running:
+            await telegram_app.updater.stop()
+
+        if telegram_app.running:
+            await telegram_app.stop()
+
         await telegram_app.shutdown()
-        scheduler.shutdown()
+
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+
+        print("Application shutdown complete.")
 
 
 app = FastAPI(
-    title="Daily schedule reminder Bot",
+    title="Disciplined AI Reminder Bot",
     lifespan=lifespan,
 )
 
@@ -539,7 +612,7 @@ app = FastAPI(
 @app.get("/")
 def home():
     return {
-        "status": "Reminder Bot is running"
+        "status": "Disciplined AI Reminder Bot is running"
     }
 
 
@@ -559,3 +632,4 @@ async def trigger_checkup():
     return {
         "status": "Checkup triggered manually!"
     }
+
