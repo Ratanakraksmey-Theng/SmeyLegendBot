@@ -1,6 +1,8 @@
 import asyncio
 import datetime
+import html
 import os
+import re
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 
@@ -36,6 +38,8 @@ CAMBODIA_TZ = ZoneInfo("Asia/Phnom_Penh")
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 
+ENABLE_SCHEDULE = os.getenv("ENABLE_SCHEDULE", "false").lower() == "true"
+
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN is missing from environment variables!")
 
@@ -63,15 +67,97 @@ def is_owner(update: Update) -> bool:
     )
 
 
+# Daily AI message limit for non-owner users (protects your Gemini quota).
+DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "20"))
+user_daily_counts: dict = {}
+
+
+def allow_request(update: Update) -> bool:
+    """Owner is unlimited. Others get DAILY_LIMIT messages per day."""
+    if is_owner(update):
+        return True
+
+    user = update.effective_user
+    if user is None:
+        return False
+
+    today = datetime.datetime.now(CAMBODIA_TZ).date()
+
+    # Drop counters from previous days.
+    for key in [k for k in user_daily_counts if k[1] != today]:
+        del user_daily_counts[key]
+
+    key = (user.id, today)
+    count = user_daily_counts.get(key, 0)
+
+    if count >= DAILY_LIMIT:
+        return False
+
+    user_daily_counts[key] = count + 1
+    return True
+
+
 # ==========================================
 # TELEGRAM COMMANDS
 # ==========================================
+
+WELCOME_MESSAGE = (
+    "👋 Welcome to Gemi_AI!\n\n"
+    "🤖 Created & Developed by SmeyLegend\n"
+    "⚡ Powered by Google Gemini API\n\n"
+    "Gemi_AI is your personal AI assistant, designed to help you "
+    "explore Software Development, Programming, Cybersecurity, "
+    "and Database Management.\n\n"
+    "💻 Learn. Build. Innovate. Secure.\n"
+    "🚀 Let's grow your skills together!\n\n"
+    "Send me a message to get started.\n"
+    "💬 Use /feedback your message to share your feedback."
+)
+
 
 async def start_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
+    await update.effective_message.reply_text(WELCOME_MESSAGE)
+
+
+async def schedule_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    # Owner only: sends today's schedule.
+    if not is_owner(update):
+        await update.effective_message.reply_text("Access denied.")
+        return
+
     await send_morning()
+
+
+async def feedback_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    message = update.effective_message
+    feedback_text = " ".join(context.args).strip()
+
+    if not feedback_text:
+        await message.reply_text(
+            "Please write your feedback after the command.\n"
+            "Example: /feedback The answers are clear and helpful!"
+        )
+        return
+
+    user = update.effective_user
+    name = user.full_name if user else "Unknown"
+    username = f"@{user.username}" if user and user.username else "no username"
+
+    await context.bot.send_message(
+        chat_id=CHAT_ID,
+        text=f"💬 Feedback from {name} ({username}):\n\n{feedback_text}",
+    )
+
+    await message.reply_text("✅ Thank you! Your feedback was sent.")
 
 
 async def usage_command(
@@ -178,6 +264,32 @@ async def get_image_from_message(message, context):
 
 
 # ==========================================
+# FORMAT GEMINI MARKDOWN FOR TELEGRAM
+# ==========================================
+
+def format_for_telegram(text: str) -> str:
+    """
+    Convert Gemini's Markdown (**bold**, * bullets, `code`, ``` blocks)
+    into Telegram-safe HTML.
+    """
+    parts = re.split(r"(```.*?```)", text, flags=re.DOTALL)
+    output = []
+
+    for part in parts:
+        if part.startswith("```") and part.endswith("```") and len(part) >= 6:
+            code = re.sub(r"^```\w*\n?", "", part)[:-3]
+            output.append(f"<pre>{html.escape(code)}</pre>")
+        else:
+            part = html.escape(part)
+            part = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", part)
+            part = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", part)
+            part = re.sub(r"(?m)^(\s*)[\*\-]\s+", r"\1• ", part)
+            output.append(part)
+
+    return "".join(output)
+
+
+# ==========================================
 # GEMINI MESSAGE HANDLER
 # ==========================================
 
@@ -188,6 +300,13 @@ async def ai_message_handler(
     message = update.effective_message
 
     if message is None:
+        return
+
+    if not allow_request(update):
+        await message.reply_text(
+            f"Daily limit reached ({DAILY_LIMIT} messages). "
+            "Please come back tomorrow! 🙏"
+        )
         return
 
     image_bytes = None
@@ -233,8 +352,17 @@ async def ai_message_handler(
 
         # Telegram text messages have a 4096-character limit.
         answer = answer or "I couldn't generate a response. Please try again."
-        for start in range(0, len(answer), 4000):
-            await message.reply_text(answer[start:start + 4000])
+        # Chunks are 3500 so HTML escaping can't push past the limit.
+        for start in range(0, len(answer), 3500):
+            chunk = answer[start:start + 3500]
+            try:
+                await message.reply_text(
+                    format_for_telegram(chunk),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                # If Telegram rejects the formatting, send plain text.
+                await message.reply_text(chunk)
 
     except asyncio.TimeoutError:
         await message.reply_text(
@@ -507,6 +635,14 @@ telegram_app.add_handler(
 )
 
 telegram_app.add_handler(
+    CommandHandler("schedule", schedule_command)
+)
+
+telegram_app.add_handler(
+    CommandHandler("feedback", feedback_command)
+)
+
+telegram_app.add_handler(
     CommandHandler("usage", usage_command)
 )
 
@@ -543,23 +679,27 @@ async def lifespan(app: FastAPI):
     print("PID:", os.getpid())
     print("Replica:", os.getenv("RAILWAY_REPLICA_ID"))
 
-    scheduler.add_job(
-        send_morning,
-        "cron",
-        hour=5,
-        minute=30,
-        id="morning",
-        replace_existing=True,
-    )
+    # Schedule reminders are OFF by default.
+    # Set ENABLE_SCHEDULE=true in Render's Environment tab to turn them on.
+    if ENABLE_SCHEDULE:
+        scheduler.add_job(
+            send_morning,
+            "cron",
+            hour=5,
+            minute=30,
+            id="morning",
+            replace_existing=True,
+        )
 
-    scheduler.add_job(
-        check_up,
-        "cron",
-        second=0,
-        id="checkup",
-        replace_existing=True,
-    )
+        scheduler.add_job(
+            check_up,
+            "cron",
+            second=0,
+            id="checkup",
+            replace_existing=True,
+        )
 
+    print("Schedule enabled:", ENABLE_SCHEDULE)
     print("Jobs:", scheduler.get_jobs())
     scheduler.start()
 
@@ -609,7 +749,7 @@ app = FastAPI(
 # FASTAPI ROUTES
 # ==========================================
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def home():
     return {
         "status": "Disciplined AI Reminder Bot is running"
@@ -632,4 +772,3 @@ async def trigger_checkup():
     return {
         "status": "Checkup triggered manually!"
     }
-
