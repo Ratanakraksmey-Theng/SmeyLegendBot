@@ -47,6 +47,12 @@ if not CHAT_ID:
     raise ValueError("CHAT_ID is missing from environment variables!")
 
 bot = Bot(token=BOT_TOKEN)
+
+# Optional second bot that only sends feedback alerts to the owner.
+# If FEEDBACK_BOT_TOKEN is not set, alerts come from the main bot.
+FEEDBACK_BOT_TOKEN = os.getenv("FEEDBACK_BOT_TOKEN")
+feedback_bot = Bot(token=FEEDBACK_BOT_TOKEN) if FEEDBACK_BOT_TOKEN else bot
+
 scheduler = AsyncIOScheduler(timezone=CAMBODIA_TZ)
 telegram_app = Application.builder().token(BOT_TOKEN).build()
 
@@ -97,6 +103,26 @@ def allow_request(update: Update) -> bool:
     return True
 
 
+# Short chat memory: last 10 messages (5 exchanges) per chat, kept in RAM.
+MAX_HISTORY = 10
+chat_history: dict = {}
+
+
+def get_history(chat_id: int) -> list:
+    return list(chat_history.get(chat_id, []))
+
+
+def save_history(chat_id: int, user_text: str, bot_text: str) -> None:
+    history = chat_history.setdefault(chat_id, [])
+    history.append(("user", user_text))
+    history.append(("model", bot_text[:2000]))
+    del history[:-MAX_HISTORY]
+
+    # Safety cap so memory can't grow forever.
+    if len(chat_history) > 200:
+        chat_history.pop(next(iter(chat_history)))
+
+
 # ==========================================
 # TELEGRAM COMMANDS
 # ==========================================
@@ -111,7 +137,7 @@ WELCOME_MESSAGE = (
     "💻 Learn. Build. Innovate. Secure.\n"
     "🚀 Let's grow your skills together!\n\n"
     "Send me a message to get started.\n"
-    "💬 Use /feedback your message to share your feedback."
+    "💬 Use /feedback to share your feedback."
 )
 
 
@@ -134,6 +160,16 @@ async def schedule_command(
     await send_morning()
 
 
+async def clear_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    chat_history.pop(update.effective_chat.id, None)
+    await update.effective_message.reply_text(
+        "🧹 Conversation cleared. Let's start a new topic!"
+    )
+
+
 async def feedback_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -141,23 +177,50 @@ async def feedback_command(
     message = update.effective_message
     feedback_text = " ".join(context.args).strip()
 
-    if not feedback_text:
-        await message.reply_text(
-            "Please write your feedback after the command.\n"
-            "Example: /feedback The answers are clear and helpful!"
+    # "/feedback your text" sends right away.
+    if feedback_text:
+        await submit_feedback(update, feedback_text)
+        return
+
+    # Plain "/feedback": wait for the user's next message.
+    context.user_data["awaiting_feedback"] = True
+    await message.reply_text(
+        "💬 Please type your feedback now and send it.\n"
+        "Send /cancel to cancel."
+    )
+
+
+async def submit_feedback(update: Update, feedback_text: str):
+    """Send the feedback to the owner through the alert bot."""
+    user = update.effective_user
+    name = user.full_name if user else "Unknown"
+
+    alert = (
+        "🔔 NEW FEEDBACK\n\n"
+        f"👤 {name}\n\n"
+        f"{feedback_text[:1500]}"
+    )
+
+    try:
+        await feedback_bot.send_message(chat_id=CHAT_ID, text=alert)
+    except Exception as error:
+        print(f"Feedback alert error: {error}")
+        await update.effective_message.reply_text(
+            "Sorry, your feedback could not be sent. Please try again later."
         )
         return
 
-    user = update.effective_user
-    name = user.full_name if user else "Unknown"
-    username = f"@{user.username}" if user and user.username else "no username"
-
-    await context.bot.send_message(
-        chat_id=CHAT_ID,
-        text=f"💬 Feedback from {name} ({username}):\n\n{feedback_text}",
+    await update.effective_message.reply_text(
+        "✅ Thank you! Your feedback was sent."
     )
 
-    await message.reply_text("✅ Thank you! Your feedback was sent.")
+
+async def cancel_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    context.user_data["awaiting_feedback"] = False
+    await update.effective_message.reply_text("Cancelled.")
 
 
 async def usage_command(
@@ -302,6 +365,20 @@ async def ai_message_handler(
     if message is None:
         return
 
+    # The user pressed /feedback: this message is their feedback.
+    if context.user_data.get("awaiting_feedback"):
+        feedback_text = (message.text or message.caption or "").strip()
+
+        if not feedback_text:
+            await message.reply_text(
+                "Please type your feedback as text, or send /cancel."
+            )
+            return
+
+        context.user_data["awaiting_feedback"] = False
+        await submit_feedback(update, feedback_text)
+        return
+
     if not allow_request(update):
         await message.reply_text(
             f"Daily limit reached ({DAILY_LIMIT} messages). "
@@ -346,12 +423,21 @@ async def ai_message_handler(
                 user_message,
                 image_bytes=image_bytes,
                 image_mime_type=image_mime_type,
+                history=get_history(update.effective_chat.id),
             ),
             timeout=85,
         )
 
         # Telegram text messages have a 4096-character limit.
         answer = answer or "I couldn't generate a response. Please try again."
+
+        # Remember this exchange (skip error messages).
+        if not answer.startswith(("Sorry!", "I couldn't")):
+            history_text = (
+                f"[Image] {user_message}" if image_bytes else user_message
+            )
+            save_history(update.effective_chat.id, history_text, answer)
+
         # Chunks are 3500 so HTML escaping can't push past the limit.
         for start in range(0, len(answer), 3500):
             chunk = answer[start:start + 3500]
@@ -639,7 +725,15 @@ telegram_app.add_handler(
 )
 
 telegram_app.add_handler(
+    CommandHandler("clear", clear_command)
+)
+
+telegram_app.add_handler(
     CommandHandler("feedback", feedback_command)
+)
+
+telegram_app.add_handler(
+    CommandHandler("cancel", cancel_command)
 )
 
 telegram_app.add_handler(
