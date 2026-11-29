@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
+from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
@@ -127,18 +128,15 @@ def save_history(chat_id: int, user_text: str, bot_text: str) -> None:
 # TELEGRAM COMMANDS
 # ==========================================
 
-WELCOME_MESSAGE = (
-    "👋 Welcome to Gemi_AI!\n\n"
-    "🤖 Created & Developed by SmeyLegend\n"
-    "⚡ Powered by Google Gemini API\n\n"
-    "Gemi_AI is your personal AI assistant, designed to help you "
-    "explore Software Development, Programming, Cybersecurity, "
-    "and Database Management.\n\n"
-    "💻 Learn. Build. Innovate. Secure.\n"
-    "🚀 Let's grow your skills together!\n\n"
-    "Send me a message to get started.\n"
-    "💬 Use /feedback to share your feedback."
-)
+WELCOME_MESSAGE = f"""
+🤖 Welcome to {BOT_NAME}!
+
+Version: {VERSION_TEXT}
+Created by: {BOT_CREATOR}
+
+I'm your AI assistant, ready to help you
+with programming, technology, and more.
+"""
 
 
 async def start_command(

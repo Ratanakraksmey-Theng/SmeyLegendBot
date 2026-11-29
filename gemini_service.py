@@ -13,7 +13,7 @@ from usage_stats import record_model_attempt, record_request
 # ==========================================
 
 SYSTEM_INSTRUCTION = """
-You are Gemi, a smart and friendly general-purpose AI
+You are Gemi V1.01, a smart and friendly general-purpose AI
 assistant. You can help with any topic, and you are especially
 strong as a study tutor and software development mentor in the
 four areas below.
