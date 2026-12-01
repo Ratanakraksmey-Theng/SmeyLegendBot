@@ -1,15 +1,17 @@
 import asyncio
 import datetime
 import html
+import logging
 import os
 import re
+import secrets
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
@@ -28,16 +30,23 @@ from usage_stats import (
     reset_usage,
 )
 
+# Load local environment variables before reading any configuration.
+load_dotenv()
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 
-load_dotenv()
-
 CAMBODIA_TZ = ZoneInfo("Asia/Phnom_Penh")
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
+OWNER_TELEGRAM_ID_RAW = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+API_TRIGGER_TOKEN = os.getenv("API_TRIGGER_TOKEN", "").strip()
+
+if not OWNER_TELEGRAM_ID_RAW.isdigit():
+    raise ValueError("OWNER_TELEGRAM_ID is missing or invalid!")
+
+OWNER_TELEGRAM_ID = int(OWNER_TELEGRAM_ID_RAW)
 
 ENABLE_SCHEDULE = os.getenv("ENABLE_SCHEDULE", "false").lower() == "true"
 
@@ -61,21 +70,36 @@ skipped_items = set()
 
 # Telegram Bot API getFile download limit is currently 20 MB.
 MAX_IMAGE_SIZE = 15 * 1024 * 1024
+MAX_MESSAGE_LENGTH = 8000
 
 
 # ==========================================
 # ACCESS CONTROL
 # ==========================================
 
+logger = logging.getLogger("gemi_ai")
+
+
 def is_owner(update: Update) -> bool:
-    return (
-        update.effective_chat is not None
-        and str(update.effective_chat.id) == str(CHAT_ID)
-    )
+    """Check the sender's Telegram user ID, never the destination chat ID."""
+    user = update.effective_user
+    return user is not None and user.id == OWNER_TELEGRAM_ID
+
+
+def require_owner(update: Update) -> bool:
+    """Reusable owner check for Telegram commands and callback actions."""
+    return is_owner(update)
 
 
 # Daily AI message limit for non-owner users (protects your Gemini quota).
-DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "20"))
+try:
+    DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "20"))
+except ValueError as exc:
+    raise ValueError("DAILY_LIMIT must be a positive integer.") from exc
+
+if DAILY_LIMIT < 1:
+    raise ValueError("DAILY_LIMIT must be a positive integer.")
+
 user_daily_counts: dict = {}
 
 
@@ -104,23 +128,38 @@ def allow_request(update: Update) -> bool:
     return True
 
 
-# Short chat memory: last 10 messages (5 exchanges) per chat, kept in RAM.
+# Short chat memory: last 10 messages (5 exchanges) per user AND chat, kept in RAM.
+# Tuple keys prevent different users in a group from sharing private conversation context.
 MAX_HISTORY = 10
+MAX_CHAT_SESSIONS = 200
 chat_history: dict = {}
 
 
-def get_history(chat_id: int) -> list:
-    return list(chat_history.get(chat_id, []))
+def get_conversation_key(update: Update):
+    chat = update.effective_chat
+    user = update.effective_user
+    if chat is None or user is None:
+        return None
+    return (chat.id, user.id)
 
 
-def save_history(chat_id: int, user_text: str, bot_text: str) -> None:
-    history = chat_history.setdefault(chat_id, [])
+def get_history(conversation_key) -> list:
+    if conversation_key is None:
+        return []
+    return list(chat_history.get(conversation_key, []))
+
+
+def save_history(conversation_key, user_text: str, bot_text: str) -> None:
+    if conversation_key is None:
+        return
+
+    history = chat_history.setdefault(conversation_key, [])
     history.append(("user", user_text))
     history.append(("model", bot_text[:2000]))
     del history[:-MAX_HISTORY]
 
     # Safety cap so memory can't grow forever.
-    if len(chat_history) > 200:
+    if len(chat_history) > MAX_CHAT_SESSIONS:
         chat_history.pop(next(iter(chat_history)))
 
 
@@ -162,7 +201,10 @@ async def clear_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_history.pop(update.effective_chat.id, None)
+    conversation_key = get_conversation_key(update)
+    if conversation_key is not None:
+        chat_history.pop(conversation_key, None)
+
     await update.effective_message.reply_text(
         "🧹 Conversation cleared. Let's start a new topic!"
     )
@@ -202,7 +244,7 @@ async def submit_feedback(update: Update, feedback_text: str):
     try:
         await feedback_bot.send_message(chat_id=CHAT_ID, text=alert)
     except Exception as error:
-        print(f"Feedback alert error: {error}")
+        logger.exception("Feedback alert could not be delivered.")
         await update.effective_message.reply_text(
             "Sorry, your feedback could not be sent. Please try again later."
         )
@@ -363,6 +405,11 @@ async def ai_message_handler(
     if message is None:
         return
 
+    conversation_key = get_conversation_key(update)
+    if conversation_key is None:
+        await message.reply_text("I couldn't identify this Telegram user or chat.")
+        return
+
     # The user pressed /feedback: this message is their feedback.
     if context.user_data.get("awaiting_feedback"):
         feedback_text = (message.text or message.caption or "").strip()
@@ -391,6 +438,12 @@ async def ai_message_handler(
         # Text messages use message.text.
         # Photo/document captions use message.caption.
         user_message = (message.text or message.caption or "").strip()
+
+        if len(user_message) > MAX_MESSAGE_LENGTH:
+            await message.reply_text(
+                f"Your message is too long. Please keep it under {MAX_MESSAGE_LENGTH} characters."
+            )
+            return
 
         # Download a Telegram photo or image document, if present.
         image_bytes, image_mime_type = await get_image_from_message(
@@ -421,7 +474,7 @@ async def ai_message_handler(
                 user_message,
                 image_bytes=image_bytes,
                 image_mime_type=image_mime_type,
-                history=get_history(update.effective_chat.id),
+                history=get_history(conversation_key),
             ),
             timeout=85,
         )
@@ -434,7 +487,7 @@ async def ai_message_handler(
             history_text = (
                 f"[Image] {user_message}" if image_bytes else user_message
             )
-            save_history(update.effective_chat.id, history_text, answer)
+            save_history(conversation_key, history_text, answer)
 
         # Chunks are 3500 so HTML escaping can't push past the limit.
         for start in range(0, len(answer), 3500):
@@ -457,7 +510,7 @@ async def ai_message_handler(
         await message.reply_text(str(error))
 
     except Exception as error:
-        print(f"Telegram/Gemini handler error: {error}")
+        logger.exception("Telegram/Gemini handler failed.")
         await message.reply_text(
             "Sorry! I couldn't process your message or image. "
             "Please try again later."
@@ -629,6 +682,19 @@ async def handle_button_click(
     if query is None:
         return
 
+    # Only the authenticated owner may change schedule state.
+    if not is_owner(update):
+        await query.answer(
+            "⛔ Access denied. Only the bot owner can use these buttons.",
+            show_alert=True,
+        )
+        return
+
+    # Also ensure the callback belongs to the configured notification chat.
+    if query.message is None or str(query.message.chat_id) != str(CHAT_ID):
+        await query.answer("Invalid schedule message.", show_alert=True)
+        return
+
     await query.answer()
 
     today_index = datetime.datetime.now(CAMBODIA_TZ).weekday()
@@ -767,9 +833,9 @@ telegram_app.add_handler(
 async def lifespan(app: FastAPI):
     initialize_usage_db()
 
-    print("===== Scheduler Starting =====")
-    print("PID:", os.getpid())
-    print("Replica:", os.getenv("RAILWAY_REPLICA_ID"))
+    logger.info("===== Scheduler Starting =====")
+    logger.info("PID: %s", os.getpid())
+    logger.info("Replica: %s", os.getenv("RENDER_INSTANCE_ID", "unknown"))
 
     # Schedule reminders are OFF by default.
     # Set ENABLE_SCHEDULE=true in Render's Environment tab to turn them on.
@@ -791,8 +857,8 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
         )
 
-    print("Schedule enabled:", ENABLE_SCHEDULE)
-    print("Jobs:", scheduler.get_jobs())
+    logger.info("Schedule enabled: %s", ENABLE_SCHEDULE)
+    logger.info("Scheduled jobs: %s", scheduler.get_jobs())
     scheduler.start()
 
     try:
@@ -813,7 +879,7 @@ async def lifespan(app: FastAPI):
             drop_pending_updates=False
         )
 
-        print("Telegram bot polling started.")
+        logger.info("Telegram bot polling started.")
         yield
 
     finally:
@@ -828,7 +894,7 @@ async def lifespan(app: FastAPI):
         if scheduler.running:
             scheduler.shutdown(wait=False)
 
-        print("Application shutdown complete.")
+        logger.info("Application shutdown complete.")
 
 
 app = FastAPI(
@@ -848,19 +914,30 @@ def home():
     }
 
 
+def verify_trigger_api_key(api_key: str | None) -> None:
+    """Fail closed: manual trigger endpoints require X-API-Key."""
+    if not API_TRIGGER_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Manual trigger endpoints are disabled: API_TRIGGER_TOKEN is not configured.",
+        )
+
+    if api_key is None or not secrets.compare_digest(api_key, API_TRIGGER_TOKEN):
+        raise HTTPException(status_code=401, detail="Unauthorized.")
+
+
 @app.post("/trigger-now")
-async def trigger_now():
+async def trigger_now(api_key: str | None = Header(default=None, alias="X-API-Key")):
+    verify_trigger_api_key(api_key)
     await send_morning()
 
-    return {
-        "status": "Morning overview sent manually!"
-    }
+    return {"status": "Morning overview sent manually!"}
 
 
 @app.post("/trigger-checkup")
-async def trigger_checkup():
+async def trigger_checkup(api_key: str | None = Header(default=None, alias="X-API-Key")):
+    verify_trigger_api_key(api_key)
     await check_up()
 
-    return {
-        "status": "Checkup triggered manually!"
-    }
+    return {"status": "Checkup triggered manually!"}
+
