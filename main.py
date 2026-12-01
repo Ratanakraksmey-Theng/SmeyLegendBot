@@ -7,7 +7,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
-from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR
+from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR, AI_PROVIDER
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
@@ -177,6 +177,35 @@ I'm your AI assistant, ready to help you
 with programming, technology, and more.
 """
 
+def get_identity_response(message: str):
+    text = message.lower().strip()
+
+    creator_questions = [
+        "who created you",
+        "who is your creator",
+        "who developed you",
+        "who is your developer",
+        "who owns you",
+        "who made you",
+    ]
+
+    provider_questions = [
+        "who provides your ai",
+        "what ai provider do you use",
+        "which ai model do you use",
+        "are you powered by gemini",
+    ]
+
+    if any(q in text for q in creator_questions):
+        return (
+            f"I'm {BOT_NAME}, created and developed by {BOT_CREATOR}. "
+            f"My AI provider is {AI_PROVIDER}."
+        )
+
+    if any(q in text for q in provider_questions):
+        return f"My AI provider is {AI_PROVIDER}."
+
+    return None
 
 async def start_command(
     update: Update,
@@ -424,12 +453,21 @@ async def ai_message_handler(
         await submit_feedback(update, feedback_text)
         return
 
+    
+    # Handle verified bot identity questions directly.
+    identity_answer = get_identity_response(message.text or "")
+
+    if identity_answer:
+        await message.reply_text(identity_answer)
+        return
+
     if not allow_request(update):
         await message.reply_text(
             f"Daily limit reached ({DAILY_LIMIT} messages). "
             "Please come back tomorrow! 🙏"
         )
         return
+
 
     image_bytes = None
     image_mime_type = None
