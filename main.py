@@ -12,6 +12,7 @@ from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR, AI_PROVIDER
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
@@ -23,7 +24,7 @@ from telegram.ext import (
 )
 
 import Schedule_db
-from gemini_service import ask_gemini
+from gemini_service import ask_gemini, generate_web_app
 from usage_stats import (
     get_usage,
     initialize_usage_db,
@@ -71,6 +72,12 @@ skipped_items = set()
 # Telegram Bot API getFile download limit is currently 20 MB.
 MAX_IMAGE_SIZE = 15 * 1024 * 1024
 MAX_MESSAGE_LENGTH = 8000
+
+# Generated app previews are temporary and stored in this process's memory.
+PREVIEW_TTL_SECONDS = 2 * 60 * 60
+MAX_PREVIEWS = 40
+MAX_GENERATED_APP_LENGTH = 45000
+preview_store: dict[str, tuple[float, str]] = {}
 
 
 # ==========================================
@@ -212,6 +219,25 @@ async def start_command(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     await update.effective_message.reply_text(WELCOME_MESSAGE)
+
+
+async def app_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    prompt = " ".join(context.args).strip()
+    if not prompt:
+        await update.effective_message.reply_text(
+            "Describe the app you want me to build. Example:\n"
+            "/app Create a modern coffee shop website with a menu and contact form."
+        )
+        return
+    if not allow_request(update):
+        await update.effective_message.reply_text(
+            f"Daily limit reached ({DAILY_LIMIT} messages). Please come back tomorrow! 🙏"
+        )
+        return
+    await generate_and_send_app(update, prompt)
 
 
 async def schedule_command(
@@ -454,6 +480,88 @@ async def ai_message_handler(
         return
 
     
+
+
+# ==========================================
+# AI-GENERATED WEB APP PREVIEWS
+# ==========================================
+
+def looks_like_app_request(message: str) -> bool:
+    """Detect clear requests to generate a website or interactive UI."""
+    text = message.lower().strip()
+    action = re.search(r"\b(create|build|generate|design|make)\b", text)
+    target = re.search(
+        r"\b(app|application|website|web app|interface|ui|dashboard|landing page|login page)\b",
+        text,
+    )
+    return bool(action and target)
+
+
+async def generate_and_send_app(update: Update, prompt: str) -> None:
+    message = update.effective_message
+    base_url = (
+        os.getenv("PUBLIC_BASE_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
+        or ""
+    ).strip().rstrip("/")
+
+    if not base_url:
+        await message.reply_text(
+            "App preview is not configured yet. Please set PUBLIC_BASE_URL "
+            "to this service's public HTTPS URL in Render."
+        )
+        return
+
+    try:
+        await contextless_typing(update)
+        generated_html = await asyncio.wait_for(
+            generate_web_app(prompt),
+            timeout=100,
+        )
+        if not generated_html or len(generated_html) > MAX_GENERATED_APP_LENGTH:
+            raise ValueError("The generated app is empty or too large.")
+
+        now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+        expired = [
+            token for token, (created, _) in preview_store.items()
+            if now - created > PREVIEW_TTL_SECONDS
+        ]
+        for token in expired:
+            preview_store.pop(token, None)
+
+        while len(preview_store) >= MAX_PREVIEWS:
+            oldest = min(preview_store, key=lambda key: preview_store[key][0])
+            preview_store.pop(oldest, None)
+
+        token = secrets.token_urlsafe(18)
+        preview_store[token] = (now, generated_html)
+        preview_url = f"{base_url}/preview/{token}"
+
+        await message.reply_text(
+            "✨ Your app preview is ready!\n\n"
+            f"{preview_url}\n\n"
+            "This temporary preview is available for about 2 hours. "
+            "The interface runs in your browser; backend/database features "
+            "are not connected in this first version."
+        )
+    except asyncio.TimeoutError:
+        await message.reply_text(
+            "App generation took too long. Please try a shorter or simpler prompt."
+        )
+    except Exception:
+        logger.exception("Generated app creation failed.")
+        await message.reply_text(
+            "Sorry, I couldn't generate that app right now. Please try again "
+            "with a more specific description."
+        )
+
+
+async def contextless_typing(update: Update) -> None:
+    chat = update.effective_chat
+    if chat is not None:
+        await bot.send_chat_action(chat_id=chat.id, action="typing")
+
+
     # Handle verified bot identity questions directly.
     identity_answer = get_identity_response(message.text or "")
 
@@ -481,6 +589,11 @@ async def ai_message_handler(
             await message.reply_text(
                 f"Your message is too long. Please keep it under {MAX_MESSAGE_LENGTH} characters."
             )
+            return
+
+        # Route clear app-building prompts to the interactive preview generator.
+        if user_message and looks_like_app_request(user_message):
+            await generate_and_send_app(update, user_message)
             return
 
         # Download a Telegram photo or image document, if present.
@@ -944,6 +1057,32 @@ app = FastAPI(
 # ==========================================
 # FASTAPI ROUTES
 # ==========================================
+
+@app.get("/preview/{preview_id}", response_class=HTMLResponse)
+def preview_generated_app(preview_id: str):
+    entry = preview_store.get(preview_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Preview not found or expired.")
+
+    created_at, generated_html = entry
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    if now - created_at > PREVIEW_TTL_SECONDS:
+        preview_store.pop(preview_id, None)
+        raise HTTPException(status_code=404, detail="Preview expired.")
+
+    response = HTMLResponse(content=generated_html)
+    response.headers["Content-Security-Policy"] = (
+        "sandbox allow-scripts; default-src 'none'; "
+        "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data: blob:; font-src data:; "
+        "connect-src 'none'; form-action 'none'; frame-src 'none'; "
+        "object-src 'none'; base-uri 'none'"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 @app.api_route("/", methods=["GET", "HEAD"])
 def home():
