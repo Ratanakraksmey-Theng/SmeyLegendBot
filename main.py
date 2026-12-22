@@ -482,86 +482,6 @@ async def ai_message_handler(
     
 
 
-# ==========================================
-# AI-GENERATED WEB APP PREVIEWS
-# ==========================================
-
-def looks_like_app_request(message: str) -> bool:
-    """Detect clear requests to generate a website or interactive UI."""
-    text = message.lower().strip()
-    action = re.search(r"\b(create|build|generate|design|make)\b", text)
-    target = re.search(
-        r"\b(app|application|website|web app|interface|ui|dashboard|landing page|login page)\b",
-        text,
-    )
-    return bool(action and target)
-
-
-async def generate_and_send_app(update: Update, prompt: str) -> None:
-    message = update.effective_message
-    base_url = (
-        os.getenv("PUBLIC_BASE_URL")
-        or os.getenv("RENDER_EXTERNAL_URL")
-        or ""
-    ).strip().rstrip("/")
-
-    if not base_url:
-        await message.reply_text(
-            "App preview is not configured yet. Please set PUBLIC_BASE_URL "
-            "to this service's public HTTPS URL in Render."
-        )
-        return
-
-    try:
-        await contextless_typing(update)
-        generated_html = await asyncio.wait_for(
-            generate_web_app(prompt),
-            timeout=100,
-        )
-        if not generated_html or len(generated_html) > MAX_GENERATED_APP_LENGTH:
-            raise ValueError("The generated app is empty or too large.")
-
-        now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-        expired = [
-            token for token, (created, _) in preview_store.items()
-            if now - created > PREVIEW_TTL_SECONDS
-        ]
-        for token in expired:
-            preview_store.pop(token, None)
-
-        while len(preview_store) >= MAX_PREVIEWS:
-            oldest = min(preview_store, key=lambda key: preview_store[key][0])
-            preview_store.pop(oldest, None)
-
-        token = secrets.token_urlsafe(18)
-        preview_store[token] = (now, generated_html)
-        preview_url = f"{base_url}/preview/{token}"
-
-        await message.reply_text(
-            "✨ Your app preview is ready!\n\n"
-            f"{preview_url}\n\n"
-            "This temporary preview is available for about 2 hours. "
-            "The interface runs in your browser; backend/database features "
-            "are not connected in this first version."
-        )
-    except asyncio.TimeoutError:
-        await message.reply_text(
-            "App generation took too long. Please try a shorter or simpler prompt."
-        )
-    except Exception:
-        logger.exception("Generated app creation failed.")
-        await message.reply_text(
-            "Sorry, I couldn't generate that app right now. Please try again "
-            "with a more specific description."
-        )
-
-
-async def contextless_typing(update: Update) -> None:
-    chat = update.effective_chat
-    if chat is not None:
-        await bot.send_chat_action(chat_id=chat.id, action="typing")
-
-
     # Handle verified bot identity questions directly.
     identity_answer = get_identity_response(message.text or "")
 
@@ -666,6 +586,87 @@ async def contextless_typing(update: Update) -> None:
             "Sorry! I couldn't process your message or image. "
             "Please try again later."
         )
+
+
+# ==========================================
+# AI-GENERATED WEB APP PREVIEWS
+# ==========================================
+
+def looks_like_app_request(message: str) -> bool:
+    """Detect clear requests to generate a website or interactive UI."""
+    text = message.lower().strip()
+    action = re.search(r"\b(create|build|generate|design|make)\b", text)
+    target = re.search(
+        r"\b(app|application|website|web app|interface|ui|dashboard|landing page|login page)\b",
+        text,
+    )
+    return bool(action and target)
+
+
+async def generate_and_send_app(update: Update, prompt: str) -> None:
+    message = update.effective_message
+    base_url = (
+        os.getenv("PUBLIC_BASE_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
+        or ""
+    ).strip().rstrip("/")
+
+    if not base_url:
+        await message.reply_text(
+            "App preview is not configured yet. Please set PUBLIC_BASE_URL "
+            "to this service's public HTTPS URL in Render."
+        )
+        return
+
+    try:
+        await contextless_typing(update)
+        generated_html = await asyncio.wait_for(
+            generate_web_app(prompt),
+            timeout=100,
+        )
+        if not generated_html or len(generated_html) > MAX_GENERATED_APP_LENGTH:
+            raise ValueError("The generated app is empty or too large.")
+
+        now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+        expired = [
+            token for token, (created, _) in preview_store.items()
+            if now - created > PREVIEW_TTL_SECONDS
+        ]
+        for token in expired:
+            preview_store.pop(token, None)
+
+        while len(preview_store) >= MAX_PREVIEWS:
+            oldest = min(preview_store, key=lambda key: preview_store[key][0])
+            preview_store.pop(oldest, None)
+
+        token = secrets.token_urlsafe(18)
+        preview_store[token] = (now, generated_html)
+        preview_url = f"{base_url}/preview/{token}"
+
+        await message.reply_text(
+            "✨ Your app preview is ready!\n\n"
+            f"{preview_url}\n\n"
+            "This temporary preview is available for about 2 hours. "
+            "The interface runs in your browser; backend/database features "
+            "are not connected in this first version."
+        )
+    except asyncio.TimeoutError:
+        await message.reply_text(
+            "App generation took too long. Please try a shorter or simpler prompt."
+        )
+    except Exception:
+        logger.exception("Generated app creation failed.")
+        await message.reply_text(
+            "Sorry, I couldn't generate that app right now. Please try again "
+            "with a more specific description."
+        )
+
+
+async def contextless_typing(update: Update) -> None:
+    chat = update.effective_chat
+    if chat is not None:
+        await bot.send_chat_action(chat_id=chat.id, action="typing")
+
 
 
 # ==========================================
