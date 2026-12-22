@@ -937,6 +937,10 @@ telegram_app.add_handler(
 )
 
 telegram_app.add_handler(
+    CommandHandler("app", app_command)
+)
+
+telegram_app.add_handler(
     CommandHandler("schedule", schedule_command)
 )
 
