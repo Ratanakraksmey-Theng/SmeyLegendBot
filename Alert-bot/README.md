@@ -56,3 +56,14 @@ The preview and source are held in service memory and are cleared on restart or 
 6. Deploy this folder as its own Render service; do not repoint or redeploy production.
 
 The service uses Telegram polling, so do not run multiple replicas with the same staging bot token.
+
+
+## Two project-generation modes
+
+### Website Preview
+Use /app <description> or ask for a normal website/interface. This creates a standalone HTML preview with inline CSS and vanilla JavaScript. It must not contain Vue/React/Angular template syntax. The HTML source can be downloaded from Telegram.
+
+### Full-Stack Project
+Use /fullstack <description> or clearly request a full-stack project. The default stack is Vue 3 + Vite, Node.js + Express, and MySQL. Gemi_AI generates a multi-file project manifest, validates file paths and size limits, and sends a ZIP containing source files, SQL schema, .env.example, and README setup instructions.
+
+Generated full-stack code is delivered as source only. The staging service does not execute generated projects or connect them to a real database. Extract the ZIP, review the code, configure environment variables, and run it locally.
