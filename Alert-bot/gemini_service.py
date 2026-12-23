@@ -370,7 +370,26 @@ TECHNICAL: Return only a complete HTML document starting with <!doctype html>. U
 """
 
 
-IMAGE_GENERATION_MODEL = os.getenv("STAGING_IMAGE_MODEL", "gemini-3.1-flash-image").strip()
+# Keep image generation independently configurable from text generation.
+# Gemini's Flash-Lite image model is the default; fallbacks can be overridden
+# with a comma-separated STAGING_IMAGE_FALLBACK_MODELS value in Render.
+IMAGE_GENERATION_MODEL = os.getenv(
+    "STAGING_IMAGE_MODEL",
+    "gemini-3.1-flash-lite-image",
+).strip()
+
+IMAGE_GENERATION_FALLBACK_MODELS = [
+    item.strip()
+    for item in os.getenv(
+        "STAGING_IMAGE_FALLBACK_MODELS",
+        "gemini-3.1-flash-image,gemini-2.5-flash-image",
+    ).split(",")
+    if item.strip()
+]
+
+class ImageGenerationError(RuntimeError):
+    """A user-safe error raised when all configured image models fail."""
+
 
 async def _embed_generated_images(client, html: str, brief: str) -> str:
     """Replace image markers with generated self-contained data URLs."""
@@ -401,16 +420,21 @@ async def _embed_generated_images(client, html: str, brief: str) -> str:
     return html
 
 async def generate_logo_image(prompt: str) -> tuple[bytes, str]:
-    """Generate one logo image using the configured staging image model."""
+    """Generate one logo image, trying configured Gemini image models."""
     import base64
 
     api_key = os.getenv("STAGING_GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("STAGING_GEMINI_API_KEY is missing!")
+        raise ImageGenerationError(
+            "Logo generation is not configured: STAGING_GEMINI_API_KEY is missing."
+        )
 
-    model = IMAGE_GENERATION_MODEL
+    models_to_try = list(dict.fromkeys(
+        [IMAGE_GENERATION_MODEL] + IMAGE_GENERATION_FALLBACK_MODELS
+    ))
     client = genai.Client(api_key=api_key)
-    request_recorded = False
+    attempted_models: list[str] = []
+    last_error: Optional[Exception] = None
     instruction = (
         "Create a professional, original brand logo based on this brief: "
         + prompt.strip()[:1500]
@@ -421,36 +445,88 @@ async def generate_logo_image(prompt: str) -> tuple[bytes, str]:
         "text is provided, spell it exactly. Return the logo as an image."
     )
     try:
-        response = await asyncio.wait_for(
-            client.aio.models.generate_content(
-                model=model,
-                contents=instruction,
-                config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-            ),
-            timeout=90,
+        for model in models_to_try:
+            attempted_models.append(model)
+            try:
+                print(f"Trying Gemini image model for logo: {model}")
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=model,
+                        contents=instruction,
+                        config=types.GenerateContentConfig(
+                            response_modalities=["TEXT", "IMAGE"]
+                        ),
+                    ),
+                    timeout=90,
+                )
+
+                for candidate in (response.candidates or []):
+                    for part in (
+                        getattr(getattr(candidate, "content", None), "parts", None)
+                        or []
+                    ):
+                        image_data = getattr(part, "inline_data", None)
+                        if not image_data or not image_data.data:
+                            continue
+
+                        raw_data = image_data.data
+                        if isinstance(raw_data, str):
+                            raw_data = base64.b64decode(raw_data)
+
+                        mime_type = image_data.mime_type or "image/png"
+                        if mime_type not in ("image/png", "image/jpeg", "image/webp"):
+                            continue
+
+                        record_model_attempt(model, success=True)
+                        record_request(
+                            success=True,
+                            fallback_used=len(attempted_models) > 1,
+                        )
+                        return bytes(raw_data), mime_type
+
+                raise RuntimeError("The model returned no image data.")
+
+            except Exception as error:
+                last_error = error
+                record_model_attempt(model, success=False)
+                print(f"Logo image model {model} failed: {error}")
+
+        record_request(
+            success=False,
+            fallback_used=len(attempted_models) > 1,
         )
-        for candidate in (response.candidates or []):
-            for part in (getattr(getattr(candidate, "content", None), "parts", None) or []):
-                image_data = getattr(part, "inline_data", None)
-                if not image_data or not image_data.data:
-                    continue
-                raw_data = image_data.data
-                if isinstance(raw_data, str):
-                    raw_data = base64.b64decode(raw_data)
-                mime_type = image_data.mime_type or "image/png"
-                if mime_type not in ("image/png", "image/jpeg", "image/webp"):
-                    continue
-                record_model_attempt(model, success=True)
-                record_request(success=True, fallback_used=False)
-                request_recorded = True
-                return bytes(raw_data), mime_type
-        raise RuntimeError("Image model returned no logo. Check STAGING_IMAGE_MODEL and API access.")
-    except Exception:
-        record_model_attempt(model, success=False)
-        if not request_recorded:
-            record_request(success=False, fallback_used=False)
-            request_recorded = True
-        raise
+
+        error_text = str(last_error or "").upper()
+        if any(code in error_text for code in (
+            "429", "RESOURCE_EXHAUSTED", "QUOTA", "RATE LIMIT"
+        )):
+            raise ImageGenerationError(
+                "Google Gemini image generation has reached its available API "
+                "quota. Please check billing and image-model limits in Google AI "
+                "Studio, then try again."
+            ) from last_error
+
+        if any(code in error_text for code in (
+            "403", "PERMISSION_DENIED", "BILLING"
+        )):
+            raise ImageGenerationError(
+                "Google Gemini denied access to the configured image models. "
+                "Please check API billing, permissions, and model access."
+            ) from last_error
+
+        if any(code in error_text for code in (
+            "404", "NOT_FOUND", "MODEL"
+        )):
+            raise ImageGenerationError(
+                "None of the configured Gemini image models is available. "
+                "Please check STAGING_IMAGE_MODEL and "
+                "STAGING_IMAGE_FALLBACK_MODELS."
+            ) from last_error
+
+        raise ImageGenerationError(
+            "Logo generation is temporarily unavailable. Please try again later."
+        ) from last_error
+
     finally:
         await client.aio.aclose()
 
