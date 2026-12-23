@@ -400,6 +400,61 @@ async def _embed_generated_images(client, html: str, brief: str) -> str:
             print("Image generation failed for " + marker + ": " + str(error))
     return html
 
+async def generate_logo_image(prompt: str) -> tuple[bytes, str]:
+    """Generate one logo image using the configured staging image model."""
+    import base64
+
+    api_key = os.getenv("STAGING_GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("STAGING_GEMINI_API_KEY is missing!")
+
+    model = IMAGE_GENERATION_MODEL
+    client = genai.Client(api_key=api_key)
+    request_recorded = False
+    instruction = (
+        "Create a professional, original brand logo based on this brief: "
+        + prompt.strip()[:1500]
+        + ". Produce clean, production-quality logo artwork with crisp edges, "
+        "balanced spacing, a distinctive memorable symbol, and a transparent "
+        "or plain uncluttered background. Avoid mockups, business cards, "
+        "signage, devices, watermarks, and decorative scenes. If exact brand "
+        "text is provided, spell it exactly. Return the logo as an image."
+    )
+    try:
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model,
+                contents=instruction,
+                config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+            ),
+            timeout=90,
+        )
+        for candidate in (response.candidates or []):
+            for part in (getattr(getattr(candidate, "content", None), "parts", None) or []):
+                image_data = getattr(part, "inline_data", None)
+                if not image_data or not image_data.data:
+                    continue
+                raw_data = image_data.data
+                if isinstance(raw_data, str):
+                    raw_data = base64.b64decode(raw_data)
+                mime_type = image_data.mime_type or "image/png"
+                if mime_type not in ("image/png", "image/jpeg", "image/webp"):
+                    continue
+                record_model_attempt(model, success=True)
+                record_request(success=True, fallback_used=False)
+                request_recorded = True
+                return bytes(raw_data), mime_type
+        raise RuntimeError("Image model returned no logo. Check STAGING_IMAGE_MODEL and API access.")
+    except Exception:
+        record_model_attempt(model, success=False)
+        if not request_recorded:
+            record_request(success=False, fallback_used=False)
+            request_recorded = True
+        raise
+    finally:
+        await client.aio.aclose()
+
+
 async def generate_web_app(prompt: str) -> str:
     """Generate a self-contained HTML app for temporary browser preview."""
     api_key = os.getenv("STAGING_GEMINI_API_KEY")
