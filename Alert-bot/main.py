@@ -26,7 +26,7 @@ from telegram.ext import (
 )
 
 import Schedule_db
-from gemini_service import ask_gemini, generate_web_app, generate_fullstack_project, generate_logo_image
+from gemini_service import (\n    ask_gemini, generate_web_app, generate_fullstack_project,\n    generate_logo_image, ImageGenerationError,\n)
 from usage_stats import (
     get_usage,
     initialize_usage_db,
@@ -655,12 +655,17 @@ async def generate_and_send_logo(update: Update, prompt: str) -> None:
             caption="🎨 Your logo is ready!",
         )
     except asyncio.TimeoutError:
-        await message.reply_text("Logo generation took too long. Please try again with a simpler brief.")
+        await message.reply_text(
+            "Logo generation took too long. Please try again with a simpler brief."
+        )
+    except ImageGenerationError as error:
+        logger.warning("Logo generation unavailable: %s", error)
+        await message.reply_text(f"⚠️ {error}")
     except Exception:
         logger.exception("Logo generation failed.")
         await message.reply_text(
-            "Sorry, I couldn't generate the logo right now. "
-            "Please check the staging image model configuration and try again."
+            "Sorry, logo generation failed unexpectedly. "
+            "Please try again later or contact the bot owner."
         )
 
 
