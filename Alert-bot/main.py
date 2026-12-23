@@ -626,6 +626,38 @@ def looks_like_app_request(message: str) -> bool:
     return bool(action and target)
 
 
+def store_generated_preview(update: Update, generated_html: str) -> str:
+    """Store a temporary standalone HTML preview and return its public URL."""
+    base_url = (
+        os.getenv("STAGING_PUBLIC_BASE_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
+        or ""
+    ).strip().rstrip("/")
+    if not base_url:
+        raise ValueError("The staging public URL is not configured.")
+
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    expired = [
+        token for token, (created, *_rest) in preview_store.items()
+        if now - created > PREVIEW_TTL_SECONDS
+    ]
+    for token in expired:
+        preview_store.pop(token, None)
+
+    while len(preview_store) >= MAX_PREVIEWS:
+        oldest = min(preview_store, key=lambda key: preview_store[key][0])
+        preview_store.pop(oldest, None)
+
+    chat = update.effective_chat
+    user = update.effective_user
+    if chat is None or user is None:
+        raise ValueError("I couldn't identify this Telegram chat or user.")
+
+    token = secrets.token_urlsafe(18)
+    preview_store[token] = (now, generated_html, chat.id, user.id)
+    return f"{base_url}/preview/{token}"
+
+
 async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
     """Generate a multi-file source project and send it as a ZIP."""
     message = update.effective_message
@@ -659,13 +691,28 @@ async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
                 seen_paths.add(normalized)
                 archive.writestr("generated-fullstack-project/" + normalized, content)
 
+        # Generate a separate browser-safe HTML preview from the same brief.
+        # This is a visual preview only; the Vue/Express/MySQL project stays in the ZIP.
+        preview_html = await asyncio.wait_for(generate_web_app(prompt), timeout=100)
+        if not preview_html or len(preview_html) > MAX_GENERATED_APP_LENGTH:
+            raise ValueError("The generated interface preview is empty or too large.")
+        preview_url = store_generated_preview(update, preview_html)
+
+        await message.reply_text(
+            "🎨 Your interface preview is ready!\\n\\n"
+            f"👀 View the website: {preview_url}\\n\\n"
+            "This is a standalone visual preview using sample data. "
+            "The full Vue + Express + MySQL source project is attached below as a ZIP. "
+            "The backend and database are not running in this preview. "
+            "The preview link is temporary (about 2 hours)."
+        )
         archive_buffer.seek(0)
         await message.reply_document(
             document=InputFile(archive_buffer, filename="fullstack-project.zip"),
             caption=(
-                "🚀 Your full-stack project is ready!\\n\\n"
-                "The ZIP includes frontend, backend, MySQL schema, .env.example, and README setup instructions.\\n\\n"
-                "For safety, the staging server does not execute generated code. Review it and run it locally."
+                "📦 Complete full-stack source project. Includes Vue frontend, "
+                "Express backend, MySQL schema, .env.example, and README setup instructions. "
+                "Review it and run it locally; generated code is not executed on this server."
             ),
         )
     except asyncio.TimeoutError:
