@@ -71,3 +71,7 @@ Generated full-stack code is delivered as source only. The staging service does 
 
 ### Full-stack interface preview
 When a full-stack project is generated, the bot also attempts to create a separate standalone HTML interface preview and sends its temporary HTTPS link before the ZIP. The preview uses sample data and does not run the generated Vue app, Express API, or MySQL database. If preview generation fails, the source ZIP is still delivered. Preview links expire after approximately two hours and are held in process memory, so a service restart can invalidate them.
+
+
+### Design and generated image assets
+The standalone website generator now uses a stronger brand-specific design brief and can replace up to four approved image markers with Gemini-generated image assets. The default image model is `gemini-3.1-flash-image`; set `STAGING_IMAGE_MODEL` to another image-capable Gemini model if needed. Image generation is best-effort: if the configured model is unavailable or the API key lacks access, the bot still delivers the HTML/ZIP without those generated assets. Generated image data is embedded into the temporary preview, which remains in memory and expires after about two hours.
