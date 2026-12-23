@@ -612,7 +612,7 @@ async def ai_message_handler(
 
 def looks_like_fullstack_request(message: str) -> bool:
     text = message.lower()
-    return bool(re.search(r"\\b(full[- ]?stack|frontend.{0,20}backend|backend.{0,20}frontend)\\b", text))
+    return bool(re.search(r"\b(full[- ]?stack|frontend.{0,20}backend|backend.{0,20}frontend)\b", text))
 
 
 def looks_like_app_request(message: str) -> bool:
