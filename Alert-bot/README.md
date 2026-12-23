@@ -1,0 +1,46 @@
+# Gemi_AI Staging (AlertBot)
+
+Standalone staging deployment of Gemi_AI. It does not import production Python modules and uses separate Telegram credentials, environment variables, and a separate SQLite database path.
+
+## Render setup
+
+Create a **new Web Service**. Do not change the existing production service.
+
+- Repository: `Ratanakraksmey-Theng/SmeyLegendBot`
+- Branch: `staging/alertbot-isolated`
+- Root Directory: `Alert-bot`
+- Runtime: Python
+- Build Command: `pip install -r requirements.txt`
+- Start Command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- Health Check Path: `/health`
+
+## Required staging environment variables
+
+| Variable | Purpose |
+|---|---|
+| `STAGING_BOT_TOKEN` | Token from a separate Telegram staging bot |
+| `STAGING_CHAT_ID` | Staging destination chat for schedule/reminder messages |
+| `STAGING_OWNER_TELEGRAM_ID` | Telegram numeric user ID allowed to manage owner commands |
+| `STAGING_GEMINI_API_KEY` | Gemini API key used by staging |
+
+## Optional staging environment variables
+
+| Variable | Default / purpose |
+|---|---|
+| `STAGING_GEMINI_MODEL` | `gemini-3.1-flash-lite` |
+| `STAGING_DAILY_LIMIT` | `20` |
+| `STAGING_ENABLE_SCHEDULE` | `false`; enable after testing |
+| `STAGING_API_TRIGGER_TOKEN` | Enables authenticated manual trigger endpoints |
+| `STAGING_PUBLIC_BASE_URL` | Public staging URL for generated app previews; Render's `RENDER_EXTERNAL_URL` is used if omitted |
+| `STAGING_USAGE_DB_PATH` | `staging_usage_stats.db` |
+
+## Isolation rules
+
+1. Never put the production Telegram bot token in this service.
+2. Use a separate Telegram bot created for staging.
+3. Use a staging chat ID, not a production notification group.
+4. All application secrets are read from `STAGING_*` variables.
+5. Usage statistics use a separate SQLite filename/path.
+6. Deploy this folder as its own Render service; do not repoint or redeploy production.
+
+The service uses Telegram polling, so do not run multiple replicas with the same staging bot token.
