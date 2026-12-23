@@ -660,8 +660,7 @@ async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
                 archive.writestr("generated-fullstack-project/" + normalized, content)
 
         archive_buffer.seek(0)
-        await context.bot.send_document(
-            chat_id=update.effective_chat.id,
+        await message.reply_document(
             document=InputFile(archive_buffer, filename="fullstack-project.zip"),
             caption=(
                 "🚀 Your full-stack project is ready!\\n\\n"
