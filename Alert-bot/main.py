@@ -1012,7 +1012,6 @@ async def lifespan(app: FastAPI):
 
     logger.info("Schedule enabled: %s", ENABLE_SCHEDULE)
     logger.info("Scheduled jobs: %s", scheduler.get_jobs())
-    scheduler.start()
 
     try:
         await telegram_app.initialize()
@@ -1033,6 +1032,12 @@ async def lifespan(app: FastAPI):
         )
 
         logger.info("Telegram bot polling started.")
+
+        # Start reminders only after the Telegram bot is initialized and polling.
+        if ENABLE_SCHEDULE:
+            scheduler.start()
+            logger.info("Staging scheduler started.")
+
         yield
 
     finally:
