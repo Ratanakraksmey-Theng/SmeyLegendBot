@@ -10,5 +10,8 @@ __pycache__/
 usage_stats.db
 usage_stats.db-shm
 usage_stats.db-wal
+staging_usage_stats.db
+staging_usage_stats.db-shm
+staging_usage_stats.db-wal
 
 *.log
