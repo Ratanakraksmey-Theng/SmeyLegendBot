@@ -34,6 +34,18 @@ Create a **new Web Service**. Do not change the existing production service.
 | `STAGING_PUBLIC_BASE_URL` | Public staging URL for generated app previews; Render's `RENDER_EXTERNAL_URL` is used if omitted |
 | `STAGING_USAGE_DB_PATH` | `staging_usage_stats.db` |
 
+
+## Website / interface generation
+
+Users can ask the staging bot to create a website or interface in natural language, or use `/app <description>`.
+
+1. The bot generates a self-contained HTML page with inline CSS and vanilla JavaScript.
+2. It replies with a temporary preview link (about 2 hours).
+3. The requester can inspect the interface in a browser.
+4. The requester can tap **Get HTML source code** to receive the complete `generated-website.html` file in Telegram.
+
+The preview and source are held in service memory and are cleared on restart or expiry. This first version creates frontend-only demos: real authentication, payments, APIs, and database features are not connected. Generated previews run with a restrictive Content Security Policy and cannot make network requests.
+
 ## Isolation rules
 
 1. Never put the production Telegram bot token in this service.
