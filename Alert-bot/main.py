@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import secrets
+import zipfile
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 from config import BOT_NAME, VERSION_TEXT, BOT_CREATOR, AI_PROVIDER
@@ -25,7 +26,7 @@ from telegram.ext import (
 )
 
 import Schedule_db
-from gemini_service import ask_gemini, generate_web_app
+from gemini_service import ask_gemini, generate_web_app, generate_fullstack_project
 from usage_stats import (
     get_usage,
     initialize_usage_db,
@@ -236,6 +237,21 @@ async def app_command(
         )
         return
     await generate_and_send_app(update, prompt)
+
+
+async def fullstack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    prompt = " ".join(context.args).strip()
+    if not prompt:
+        await update.effective_message.reply_text(
+            "Describe your project. Example:\\n/fullstack Build an ice cream shop using Vue 3, Express, and MySQL."
+        )
+        return
+    if not allow_request(update):
+        await update.effective_message.reply_text(
+            f"Daily limit reached ({DAILY_LIMIT} messages). Please come back tomorrow! 🙏"
+        )
+        return
+    await generate_and_send_fullstack(update, prompt)
 
 
 async def schedule_command(
@@ -509,7 +525,11 @@ async def ai_message_handler(
             )
             return
 
-        # Route clear app-building prompts to the interactive preview generator.
+        # Route full-stack requests before the standalone HTML preview.
+        if user_message and looks_like_fullstack_request(user_message):
+            await generate_and_send_fullstack(update, user_message)
+            return
+
         if user_message and looks_like_app_request(user_message):
             await generate_and_send_app(update, user_message)
             return
@@ -590,6 +610,11 @@ async def ai_message_handler(
 # AI-GENERATED WEB APP PREVIEWS
 # ==========================================
 
+def looks_like_fullstack_request(message: str) -> bool:
+    text = message.lower()
+    return bool(re.search(r"\\b(full[- ]?stack|frontend.{0,20}backend|backend.{0,20}frontend)\\b", text))
+
+
 def looks_like_app_request(message: str) -> bool:
     """Detect clear requests to generate a website or interactive UI."""
     text = message.lower().strip()
@@ -599,6 +624,56 @@ def looks_like_app_request(message: str) -> bool:
         text,
     )
     return bool(action and target)
+
+
+async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
+    """Generate a multi-file source project and send it as a ZIP."""
+    message = update.effective_message
+    try:
+        await contextless_typing(update)
+        files = await asyncio.wait_for(generate_fullstack_project(prompt), timeout=180)
+        if not isinstance(files, list) or not 5 <= len(files) <= 20:
+            raise ValueError("The generated project has an invalid file list.")
+
+        archive_buffer = io.BytesIO()
+        total_size = 0
+        seen_paths = set()
+        with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for item in files:
+                if not isinstance(item, dict):
+                    raise ValueError("A generated file has an invalid format.")
+                path, content = item.get("path"), item.get("content")
+                if not isinstance(path, str) or not isinstance(content, str):
+                    raise ValueError("A generated file is missing its path or content.")
+                normalized = path.replace("\\", "/")
+                parts = normalized.split("/")
+                if (not normalized or normalized.startswith("/")
+                    or any(part in ("", ".", "..") for part in parts)
+                    or ":" in parts[0] or normalized in seen_paths):
+                    raise ValueError("The project contains an unsafe or duplicate file path.")
+                if len(content) > 60000:
+                    raise ValueError("One generated file is too large.")
+                total_size += len(content.encode("utf-8"))
+                if total_size > 450000:
+                    raise ValueError("The generated project exceeds the size limit.")
+                seen_paths.add(normalized)
+                archive.writestr("generated-fullstack-project/" + normalized, content)
+
+        archive_buffer.seek(0)
+        await context.bot.send_document(
+            chat_id=update.effective_chat.id,
+            document=InputFile(archive_buffer, filename="fullstack-project.zip"),
+            caption=(
+                "🚀 Your full-stack project is ready!\\n\\n"
+                "The ZIP includes frontend, backend, MySQL schema, .env.example, and README setup instructions.\\n\\n"
+                "For safety, the staging server does not execute generated code. Review it and run it locally."
+            ),
+        )
+    except asyncio.TimeoutError:
+        await message.reply_text("Full-stack generation took too long. Try a smaller project brief.")
+    except Exception:
+        logger.exception("Full-stack project generation failed.")
+        await message.reply_text("Sorry, I couldn't create the project. Please try a clearer description.")
 
 
 async def generate_and_send_app(update: Update, prompt: str) -> None:
@@ -1005,6 +1080,10 @@ telegram_app.add_handler(
 
 telegram_app.add_handler(
     CommandHandler("app", app_command)
+)
+
+telegram_app.add_handler(
+    CommandHandler("fullstack", fullstack_command)
 )
 
 telegram_app.add_handler(
