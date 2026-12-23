@@ -26,7 +26,7 @@ from telegram.ext import (
 )
 
 import Schedule_db
-from gemini_service import ask_gemini, generate_web_app, generate_fullstack_project
+from gemini_service import ask_gemini, generate_web_app, generate_fullstack_project, generate_logo_image
 from usage_stats import (
     get_usage,
     initialize_usage_db,
@@ -237,6 +237,22 @@ async def app_command(
         )
         return
     await generate_and_send_app(update, prompt)
+
+
+async def logo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    prompt = " ".join(context.args).strip()
+    if not prompt:
+        await update.effective_message.reply_text(
+            "Describe the logo you want. Example:\\n"
+            "/logo Create a clean, premium logo for Sweet Scoop, an ice cream shop."
+        )
+        return
+    if not allow_request(update):
+        await update.effective_message.reply_text(
+            f"Daily limit reached ({DAILY_LIMIT} messages). Please come back tomorrow! 🙏"
+        )
+        return
+    await generate_and_send_logo(update, prompt)
 
 
 async def fullstack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -525,6 +541,11 @@ async def ai_message_handler(
             )
             return
 
+        # Handle standalone logo requests before website generation.
+        if user_message and looks_like_logo_request(user_message):
+            await generate_and_send_logo(update, user_message)
+            return
+
         # Route full-stack requests before the standalone HTML preview.
         if user_message and looks_like_fullstack_request(user_message):
             await generate_and_send_fullstack(update, user_message)
@@ -609,6 +630,39 @@ async def ai_message_handler(
 # ==========================================
 # AI-GENERATED WEB APP PREVIEWS
 # ==========================================
+
+def looks_like_logo_request(message: str) -> bool:
+    """Detect logo creation requests without stealing website briefs."""
+    text = message.lower().strip()
+    logo_target = re.search(r"\\b(logo|wordmark|lettermark|brand mark|brandmark|emblem)\\b", text)
+    create_intent = re.search(r"\\b(create|make|generate|design|draw|craft)\\b", text)
+    website_brief = re.search(r"\\b(website|web app|full[- ]?stack|landing page|homepage|webpage)\\b", text)
+    return bool(logo_target and create_intent and not website_brief)
+
+
+async def generate_and_send_logo(update: Update, prompt: str) -> None:
+    """Generate a logo image and deliver it directly in Telegram."""
+    message = update.effective_message
+    try:
+        await contextless_typing(update)
+        image_bytes, mime_type = await asyncio.wait_for(generate_logo_image(prompt), timeout=110)
+        if not image_bytes:
+            raise RuntimeError("The image model returned no logo image.")
+        image_file = io.BytesIO(image_bytes)
+        image_file.name = "generated-logo.png"
+        await message.reply_photo(
+            photo=InputFile(image_file, filename="generated-logo.png"),
+            caption="🎨 Your logo is ready!",
+        )
+    except asyncio.TimeoutError:
+        await message.reply_text("Logo generation took too long. Please try again with a simpler brief.")
+    except Exception:
+        logger.exception("Logo generation failed.")
+        await message.reply_text(
+            "Sorry, I couldn't generate the logo right now. "
+            "Please check the staging image model configuration and try again."
+        )
+
 
 def looks_like_fullstack_request(message: str) -> bool:
     text = message.lower()
@@ -1132,6 +1186,10 @@ telegram_app.add_handler(
 
 telegram_app.add_handler(
     CommandHandler("app", app_command)
+)
+
+telegram_app.add_handler(
+    CommandHandler("logo", logo_command)
 )
 
 telegram_app.add_handler(
