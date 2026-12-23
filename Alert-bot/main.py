@@ -243,7 +243,7 @@ async def logo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     prompt = " ".join(context.args).strip()
     if not prompt:
         await update.effective_message.reply_text(
-            "Describe the logo you want. Example:\\n"
+            "Describe the logo you want. Example:\n"
             "/logo Create a clean, premium logo for Sweet Scoop, an ice cream shop."
         )
         return
@@ -259,7 +259,7 @@ async def fullstack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     prompt = " ".join(context.args).strip()
     if not prompt:
         await update.effective_message.reply_text(
-            "Describe your project. Example:\\n/fullstack Build an ice cream shop using Vue 3, Express, and MySQL."
+            "Describe your project. Example:\n/fullstack Build an ice cream shop using Vue 3, Express, and MySQL."
         )
         return
     if not allow_request(update):
@@ -634,9 +634,9 @@ async def ai_message_handler(
 def looks_like_logo_request(message: str) -> bool:
     """Detect logo creation requests without stealing website briefs."""
     text = message.lower().strip()
-    logo_target = re.search(r"\\b(logo|wordmark|lettermark|brand mark|brandmark|emblem)\\b", text)
-    create_intent = re.search(r"\\b(create|make|generate|design|draw|craft)\\b", text)
-    website_brief = re.search(r"\\b(website|web app|full[- ]?stack|landing page|homepage|webpage)\\b", text)
+    logo_target = re.search(r"\b(logo|wordmark|lettermark|brand mark|brandmark|emblem)\b", text)
+    create_intent = re.search(r"\b(create|make|generate|design|draw|craft)\b", text)
+    website_brief = re.search(r"\b(website|web app|full[- ]?stack|landing page|homepage|webpage)\b", text)
     return bool(logo_target and create_intent and not website_brief)
 
 
