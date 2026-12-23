@@ -74,8 +74,8 @@ MAX_MESSAGE_LENGTH = 8000
 
 # Generated app previews are temporary and stored in this process's memory.
 PREVIEW_TTL_SECONDS = 2 * 60 * 60
-MAX_PREVIEWS = 40
-MAX_GENERATED_APP_LENGTH = 45000
+MAX_PREVIEWS = 8
+MAX_GENERATED_APP_LENGTH = 3000000
 preview_store: dict[str, tuple[float, str, int, int]] = {}
 
 
