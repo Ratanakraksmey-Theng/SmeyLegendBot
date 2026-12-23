@@ -699,8 +699,8 @@ async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
                 raise ValueError("The generated interface preview is empty or too large.")
             preview_url = store_generated_preview(update, preview_html)
             await message.reply_text(
-                "🎨 Your interface preview is ready!\\n\\n"
-                f"👀 View the website: {preview_url}\\n\\n"
+                "🎨 Your interface preview is ready!\n\n"
+                f"👀 View the website: {preview_url}\n\n"
                 "This is a standalone visual preview using sample data. "
                 "The full Vue + Express + MySQL source project is attached below as a ZIP. "
                 "The backend and database are not running in this preview. "
