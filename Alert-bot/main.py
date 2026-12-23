@@ -13,7 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -57,13 +57,12 @@ if not BOT_TOKEN:
 if not CHAT_ID:
     raise ValueError("STAGING_CHAT_ID is missing from environment variables!")
 
-bot = Bot(token=BOT_TOKEN)
-
-# Staging uses its own bot token for conversations and feedback alerts.
-feedback_bot = bot
-
 scheduler = AsyncIOScheduler(timezone=CAMBODIA_TZ)
 telegram_app = Application.builder().token(BOT_TOKEN).build()
+
+# Reuse the initialized Application bot for reminders and feedback.
+bot = telegram_app.bot
+feedback_bot = bot
 
 skipped_items = set()
 
