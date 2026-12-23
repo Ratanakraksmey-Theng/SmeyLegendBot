@@ -692,20 +692,26 @@ async def generate_and_send_fullstack(update: Update, prompt: str) -> None:
                 archive.writestr("generated-fullstack-project/" + normalized, content)
 
         # Generate a separate browser-safe HTML preview from the same brief.
-        # This is a visual preview only; the Vue/Express/MySQL project stays in the ZIP.
-        preview_html = await asyncio.wait_for(generate_web_app(prompt), timeout=100)
-        if not preview_html or len(preview_html) > MAX_GENERATED_APP_LENGTH:
-            raise ValueError("The generated interface preview is empty or too large.")
-        preview_url = store_generated_preview(update, preview_html)
-
-        await message.reply_text(
-            "🎨 Your interface preview is ready!\\n\\n"
-            f"👀 View the website: {preview_url}\\n\\n"
-            "This is a standalone visual preview using sample data. "
-            "The full Vue + Express + MySQL source project is attached below as a ZIP. "
-            "The backend and database are not running in this preview. "
-            "The preview link is temporary (about 2 hours)."
-        )
+        # If preview generation fails, still deliver the source ZIP.
+        try:
+            preview_html = await asyncio.wait_for(generate_web_app(prompt), timeout=100)
+            if not preview_html or len(preview_html) > MAX_GENERATED_APP_LENGTH:
+                raise ValueError("The generated interface preview is empty or too large.")
+            preview_url = store_generated_preview(update, preview_html)
+            await message.reply_text(
+                "🎨 Your interface preview is ready!\\n\\n"
+                f"👀 View the website: {preview_url}\\n\\n"
+                "This is a standalone visual preview using sample data. "
+                "The full Vue + Express + MySQL source project is attached below as a ZIP. "
+                "The backend and database are not running in this preview. "
+                "The preview link is temporary (about 2 hours)."
+            )
+        except Exception:
+            logger.exception("Full-stack interface preview generation failed.")
+            await message.reply_text(
+                "I created your source project, but couldn't prepare the visual preview this time. "
+                "You can still download the ZIP below."
+            )
         archive_buffer.seek(0)
         await message.reply_document(
             document=InputFile(archive_buffer, filename="fullstack-project.zip"),
