@@ -67,3 +67,7 @@ Use /app <description> or ask for a normal website/interface. This creates a sta
 Use /fullstack <description> or clearly request a full-stack project. The default stack is Vue 3 + Vite, Node.js + Express, and MySQL. Gemi_AI generates a multi-file project manifest, validates file paths and size limits, and sends a ZIP containing source files, SQL schema, .env.example, and README setup instructions.
 
 Generated full-stack code is delivered as source only. The staging service does not execute generated projects or connect them to a real database. Extract the ZIP, review the code, configure environment variables, and run it locally.
+
+
+### Full-stack interface preview
+When a full-stack project is generated, the bot also attempts to create a separate standalone HTML interface preview and sends its temporary HTTPS link before the ZIP. The preview uses sample data and does not run the generated Vue app, Express API, or MySQL database. If preview generation fails, the source ZIP is still delivered. Preview links expire after approximately two hours and are held in process memory, so a service restart can invalidate them.
