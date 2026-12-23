@@ -1,0 +1,5 @@
+BOT_NAME = "Gemi_AI Staging"
+BOT_VERSION = "1.0.1-staging"
+BOT_CREATOR = "SmeyLegend"
+AI_PROVIDER = "Google Gemini"
+VERSION_TEXT = f"Version {BOT_VERSION}"
