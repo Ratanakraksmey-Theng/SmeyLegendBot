@@ -444,6 +444,9 @@ async def generate_web_app(prompt: str) -> str:
                 if len(result) > 45000:
                     raise ValueError("Generated HTML exceeded the size limit.")
 
+                result = await _embed_generated_images(client, result, prompt)
+                if len(result) > 3000000:
+                    raise ValueError("Generated preview and image assets exceeded the size limit.")
                 record_model_attempt(model, success=True)
                 record_request(
                     success=True,
