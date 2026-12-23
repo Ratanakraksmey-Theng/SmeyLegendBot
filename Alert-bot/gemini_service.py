@@ -370,6 +370,36 @@ TECHNICAL: Return only a complete HTML document starting with <!doctype html>. U
 """
 
 
+IMAGE_GENERATION_MODEL = os.getenv("STAGING_IMAGE_MODEL", "gemini-3.1-flash-image").strip()
+
+async def _embed_generated_images(client, html: str, brief: str) -> str:
+    """Replace image markers with generated self-contained data URLs."""
+    import base64
+    import re
+    markers = list(dict.fromkeys(re.findall("gemi-image:([a-z0-9_-]+)", html, re.IGNORECASE)))[:4]
+    for marker in markers:
+        prompt = "Create a photorealistic premium commercial image for: " + brief[:600] + ". Image role: " + marker + ". No text or watermark."
+        try:
+            response = await asyncio.wait_for(client.aio.models.generate_content(model=IMAGE_GENERATION_MODEL, contents=prompt, config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"])), timeout=90)
+            found = False
+            for candidate in (response.candidates or []):
+                for part in (getattr(getattr(candidate, "content", None), "parts", None) or []):
+                    image_data = getattr(part, "inline_data", None)
+                    if image_data and image_data.data:
+                        mime = image_data.mime_type or "image/png"
+                        if mime in ("image/png", "image/jpeg", "image/webp"):
+                            encoded = base64.b64encode(image_data.data).decode("ascii")
+                            html = html.replace("gemi-image:" + marker, "data:" + mime + ";base64," + encoded)
+                            found = True
+                            break
+                if found:
+                    break
+            if not found:
+                print("No generated image returned for " + marker)
+        except Exception as error:
+            print("Image generation failed for " + marker + ": " + str(error))
+    return html
+
 async def generate_web_app(prompt: str) -> str:
     """Generate a self-contained HTML app for temporary browser preview."""
     api_key = os.getenv("STAGING_GEMINI_API_KEY")
