@@ -26,7 +26,10 @@ from telegram.ext import (
 )
 
 import Schedule_db
-from gemini_service import (\n    ask_gemini, generate_web_app, generate_fullstack_project,\n    generate_logo_image, ImageGenerationError,\n)
+from gemini_service import (
+    ask_gemini, generate_web_app, generate_fullstack_project,
+    generate_logo_image, ImageGenerationError,
+)
 from usage_stats import (
     get_usage,
     initialize_usage_db,
