@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import html
+import io
 import logging
 import os
 import re
@@ -13,7 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, InputFile
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -74,7 +75,7 @@ MAX_MESSAGE_LENGTH = 8000
 PREVIEW_TTL_SECONDS = 2 * 60 * 60
 MAX_PREVIEWS = 40
 MAX_GENERATED_APP_LENGTH = 45000
-preview_store: dict[str, tuple[float, str]] = {}
+preview_store: dict[str, tuple[float, str, int, int]] = {}
 
 
 # ==========================================
@@ -626,7 +627,7 @@ async def generate_and_send_app(update: Update, prompt: str) -> None:
 
         now = datetime.datetime.now(datetime.timezone.utc).timestamp()
         expired = [
-            token for token, (created, _) in preview_store.items()
+            token for token, (created, *_rest) in preview_store.items()
             if now - created > PREVIEW_TTL_SECONDS
         ]
         for token in expired:
@@ -637,15 +638,31 @@ async def generate_and_send_app(update: Update, prompt: str) -> None:
             preview_store.pop(oldest, None)
 
         token = secrets.token_urlsafe(18)
-        preview_store[token] = (now, generated_html)
+        chat = update.effective_chat
+        user = update.effective_user
+        if chat is None or user is None:
+            raise ValueError("I couldn't identify this Telegram chat or user.")
+
+        # Keep the preview tied to the requesting user and chat so only they
+        # can retrieve its source code from the Telegram button.
+        preview_store[token] = (now, generated_html, chat.id, user.id)
         preview_url = f"{base_url}/preview/{token}"
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "📄 Get HTML source code",
+                callback_data=f"app_code_{token}",
+            )]
+        ])
 
         await message.reply_text(
-            "✨ Your app preview is ready!\n\n"
-            f"{preview_url}\n\n"
-            "This temporary preview is available for about 2 hours. "
-            "The interface runs in your browser; backend/database features "
-            "are not connected in this first version."
+            "✨ Your website preview is ready!\n\n"
+            f"Preview: {preview_url}\n\n"
+            "Open the preview and check the design. When you're happy with it, "
+            "tap the button below to receive the complete HTML, CSS, and "
+            "JavaScript source file.\n\n"
+            "This preview is temporary (about 2 hours). Backend, database, "
+            "login, and payment features are not connected in this version.",
+            reply_markup=keyboard,
         )
     except asyncio.TimeoutError:
         await message.reply_text(
@@ -657,6 +674,59 @@ async def generate_and_send_app(update: Update, prompt: str) -> None:
             "Sorry, I couldn't generate that app right now. Please try again "
             "with a more specific description."
         )
+
+
+async def send_generated_app_code(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Send the generated single-file website source to its requesting user."""
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+
+    token = (query.data or "").removeprefix("app_code_")
+    entry = preview_store.get(token)
+    if entry is None:
+        await query.answer(
+            "This preview has expired. Please generate the website again.",
+            show_alert=True,
+        )
+        return
+
+    created_at, generated_html, owner_chat_id, owner_user_id = entry
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    if now - created_at > PREVIEW_TTL_SECONDS:
+        preview_store.pop(token, None)
+        await query.answer(
+            "This preview has expired. Please generate the website again.",
+            show_alert=True,
+        )
+        return
+
+    if (
+        query.message.chat_id != owner_chat_id
+        or query.from_user.id != owner_user_id
+    ):
+        await query.answer(
+            "Only the person who requested this website can download its code.",
+            show_alert=True,
+        )
+        return
+
+    await query.answer("Preparing your source code...")
+    source_file = InputFile(
+        io.BytesIO(generated_html.encode("utf-8")),
+        filename="generated-website.html",
+    )
+    await context.bot.send_document(
+        chat_id=owner_chat_id,
+        document=source_file,
+        caption=(
+            "Your website source code is ready. This single HTML file includes "
+            "the page structure, CSS styling, and JavaScript interactions."
+        ),
+    )
 
 
 async def contextless_typing(update: Update) -> None:
@@ -962,6 +1032,13 @@ telegram_app.add_handler(
 )
 
 telegram_app.add_handler(
+    CallbackQueryHandler(
+        send_generated_app_code,
+        pattern=r"^app_code_[A-Za-z0-9_-]+$",
+    )
+)
+
+telegram_app.add_handler(
     CallbackQueryHandler(handle_button_click)
 )
 
@@ -1071,7 +1148,7 @@ def preview_generated_app(preview_id: str):
     if entry is None:
         raise HTTPException(status_code=404, detail="Preview not found or expired.")
 
-    created_at, generated_html = entry
+    created_at, generated_html, _owner_chat_id, _owner_user_id = entry
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     if now - created_at > PREVIEW_TTL_SECONDS:
         preview_store.pop(preview_id, None)
