@@ -535,9 +535,10 @@ async def generate_fullstack_project(prompt: str) -> list[dict]:
                     timeout=150,
                 )
                 raw = (response.text or "").strip()
-                if raw.startswith("\\x60\\x60\\x60"):
-                    raw = raw.split("\\n", 1)[-1]
-                    if raw.endswith("\\x60\\x60\\x60"):
+                if raw.startswith(chr(96) * 3):
+                    raw_lines = raw.splitlines()
+                    raw = "\n".join(raw_lines[1:]) if len(raw_lines) > 1 else ""
+                    if raw.endswith(chr(96) * 3):
                         raw = raw[:-3].strip()
                 manifest = json.loads(raw)
                 files = manifest.get("files") if isinstance(manifest, dict) else None
